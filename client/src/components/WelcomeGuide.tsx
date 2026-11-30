@@ -21,7 +21,7 @@ import { refreshPTTSetting, setShortcutCaptureActive } from '@/services/webviewK
 import appIcon from '@/assets/icon-128.png'
 import { t, type TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
-import { IS_MAC } from '@/lib/platform'
+import { IS_LINUX, IS_MAC } from '@/lib/platform'
 import { getDefault } from '@/services/defaults'
 import { MacPermissionsPanel } from '@/components/MacPermissionsPanel'
 
@@ -77,7 +77,7 @@ function KeyboardHint({ activeKeys, pressed }: { activeKeys: string[]; pressed?:
       ]
       : [
         { code: 'ControlLeft', label: 'Ctrl', w: 42 },
-        { code: 'MetaLeft', label: 'Win', w: 34 },
+        { code: 'MetaLeft', label: IS_LINUX ? 'Super' : 'Win', w: 34 },
         { code: 'AltLeft', label: 'Alt', w: 34 },
         { code: 'Space', label: t('keyName.Space'), w: 148 },
         { code: 'AltRight', label: 'Alt', w: 34 },

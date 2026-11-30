@@ -8,9 +8,9 @@
 
 use serde::Serialize;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use once_cell::sync::Lazy;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use std::sync::Mutex;
 
 /// 查询麦克风静音状态的结果。
@@ -30,6 +30,11 @@ static SAVED_MUTE_STATE: Lazy<Mutex<Option<bool>>> = Lazy::new(|| Mutex::new(Non
 /// macOS：静音前默认输出设备的状态（Mute 属性或各通道音量）。None = 当前不在我们施加的静音中。
 #[cfg(target_os = "macos")]
 static SAVED_OUTPUT_STATE: Lazy<Mutex<Option<crate::platform::macos::audio::SavedOutputState>>> =
+    Lazy::new(|| Mutex::new(None));
+
+/// Linux：静音前默认输出设备的静音状态（wpctl/pactl）。None = 当前不在我们施加的静音中。
+#[cfg(target_os = "linux")]
+static SAVED_OUTPUT_STATE: Lazy<Mutex<Option<crate::platform::linux::audio::SavedOutputState>>> =
     Lazy::new(|| Mutex::new(None));
 
 /// 获取默认渲染端点（扬声器）的音量控制接口，并在其上执行闭包。
@@ -117,7 +122,19 @@ pub fn mute_system_output() -> Result<bool, String> {
         *saved = Some(state);
         Ok(true)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        let mut saved = SAVED_OUTPUT_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 仅在首次静音时保存原状态，避免重复调用覆盖真实原值
+        if saved.is_some() {
+            return Ok(true);
+        }
+        let state = crate::platform::linux::audio::mute_default_output()?;
+        crate::commands::system::write_log_line(&format!("[RUST] [audio_mute] muted output (saved={:?})", state));
+        *saved = Some(state);
+        Ok(true)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         Ok(false)
     }
@@ -162,7 +179,22 @@ pub fn restore_system_output() -> Result<bool, String> {
             None => Ok(false),
         }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        let saved = SAVED_OUTPUT_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        match saved {
+            Some(state) => {
+                let restored = crate::platform::linux::audio::restore_output(state);
+                crate::commands::system::write_log_line(&format!(
+                    "[RUST] [audio_mute] restored output (restored={} saved={:?})",
+                    restored, state
+                ));
+                Ok(restored)
+            }
+            None => Ok(false),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         Ok(false)
     }
@@ -174,6 +206,8 @@ pub fn restore_system_output() -> Result<bool, String> {
 
 /// 浏览器会给默认设备名加上 Default/Communications 前缀；Windows 端点友好名没有。
 /// 这里只做名字规范化以定位本次实际打开的端点，不参与静音与否的判断。
+/// （仅 Windows/macOS 路径使用；Linux 的匹配在 platform/linux/audio.rs 里。）
+#[cfg(any(windows, target_os = "macos", test))]
 fn normalize_mic_label(label: &str) -> String {
     let trimmed = label.trim();
     let lower = trimmed.to_lowercase();
@@ -420,10 +454,37 @@ pub fn list_capture_endpoints() -> Vec<CaptureEndpoint> {
     {
         query_capture_endpoints_macos()
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        query_capture_endpoints_linux()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
     }
+}
+
+/// Linux（PipeWire/PulseAudio）：`pactl -f json list sources` 枚举采集源。
+/// `name` 用节点描述——WebKitGTK 的 MediaDeviceInfo.label 就是它，前端按它对应；
+/// `enumerator` 用 device.bus（usb/pci/bluetooth），没有总线属性的视为虚拟设备。
+#[cfg(target_os = "linux")]
+fn query_capture_endpoints_linux() -> Vec<CaptureEndpoint> {
+    use crate::platform::linux::audio;
+    let default_source = audio::default_capture_source();
+    audio::capture_sources()
+        .into_iter()
+        .map(|source| {
+            let is_virtual = source.bus.is_empty();
+            CaptureEndpoint {
+                name: source.description,
+                enumerator: source.bus,
+                is_virtual,
+                is_default: default_source.as_deref() == Some(source.name.as_str()),
+                // Linux 没有单独的「默认通信设备」
+                is_default_communications: false,
+            }
+        })
+        .collect()
 }
 
 /// 查询采集设备的静音状态。
@@ -538,7 +599,14 @@ pub fn get_mic_mute_state(device_label: Option<String>) -> MicMuteState {
     {
         query_mic_mute_macos(device_label.as_deref())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        match crate::platform::linux::audio::query_mic_mute_raw(device_label.as_deref()) {
+            Some(muted) => MicMuteState { matched: true, muted },
+            None => MicMuteState { matched: false, muted: false },
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = device_label;
         MicMuteState { matched: false, muted: false }

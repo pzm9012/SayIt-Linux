@@ -174,6 +174,12 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{copy_to_clipboard, inject_text, inject_text_to_hwnd};
 
+/// Linux 文字插入（剪贴板 + XTEST Ctrl+V；Phase 2 起 Fcitx5 CommitText 优先）。
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{copy_to_clipboard, inject_text, inject_text_to_hwnd};
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct InjectResult {
     pub ok: bool,
@@ -236,11 +242,11 @@ pub fn inject_text(text: &str, restore_clipboard: bool) -> InjectResult {
     inject_text_to_hwnd(text, target_hwnd, focus_hwnd, restore_clipboard)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn inject_text_to_hwnd(_text: &str, _target: isize, _focus: isize, _restore_clipboard: bool) -> InjectResult {
     InjectResult { ok: false, strategy: None, reason: Some("not_windows".to_string()), detail: None, uncertain: false }
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn inject_text(_text: &str, _restore_clipboard: bool) -> InjectResult {
     InjectResult { ok: false, strategy: None, reason: Some("not_windows".to_string()), detail: None, uncertain: false }
 }
@@ -252,6 +258,9 @@ pub fn inject_text(_text: &str, _restore_clipboard: bool) -> InjectResult {
 /// 表现完全一样 —— 插字退化成兜底卡片，不报错。只有 bool 的话日志只能说明「被拦
 /// 了」，说不出是哪一层落空，排查得另跑一遍 `dev-scripts/probe-foreground-target.ps1`
 /// 才能定性（2026-09 微信 4.1 把 WeChat.exe 改名成 Weixin.exe 那次就是这么查的）。
+// Windows 专属变体在 Linux/mac 构建下不会构造；判据实现按平台 cfg 分发，
+// 枚举本身保持全平台完整以共用 is_editable/as_str 日志契约。
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditableGate {
     /// explorer 的桌面图标列表：明确拒绝，优先级高于 caret
@@ -275,6 +284,10 @@ pub enum EditableGate {
     /// macOS：辅助功能没给出否定信号（拿不到焦点元素，或焦点不是按钮/菜单这类控件），乐观放行
     #[cfg(target_os = "macos")]
     AxOptimistic,
+    /// Linux：X11 拿不到跨进程可编辑信号，乐观放行（Ctrl+V 打错地方只「嘟」一声，
+    /// 拦下来却要每次口述都退回兜底卡片）
+    #[cfg(target_os = "linux")]
+    LinuxOptimistic,
 }
 
 impl EditableGate {
@@ -299,6 +312,8 @@ impl EditableGate {
             Self::NoSignal => "no_signal",
             #[cfg(target_os = "macos")]
             Self::AxOptimistic => "ax_optimistic",
+            #[cfg(target_os = "linux")]
+            Self::LinuxOptimistic => "linux_optimistic",
         }
     }
 }
@@ -320,7 +335,11 @@ pub fn editability_gate(ctx: &context::AppContext) -> EditableGate {
     {
         macos::editability_gate(ctx)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::editability_gate(ctx)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         windows_editability_gate(ctx)
     }
@@ -329,6 +348,7 @@ pub fn editability_gate(ctx: &context::AppContext) -> EditableGate {
 /// Windows 的四层判据（caret / 原生控件类名 / UIA / 进程名白名单）。
 /// 纯逻辑、不调系统 API，所以在 mac 上也编译，单测照样跑。
 #[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_editability_gate(ctx: &context::AppContext) -> EditableGate {
     let fc = ctx.focus_class.to_lowercase();
     let wc = ctx.window_class.to_lowercase();

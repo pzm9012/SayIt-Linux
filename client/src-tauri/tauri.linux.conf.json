@@ -1,0 +1,38 @@
+{
+  "bundle": {
+    "targets": [
+      "appimage",
+      "deb",
+      "rpm",
+      "pacman"
+    ],
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/lib/x86_64-linux-gnu/fcitx5/libfcitx5sayit.so": "../../addons/fcitx5-sayit/build/libfcitx5sayit.so",
+          "/usr/share/fcitx5/addon/sayit.conf": "../../addons/fcitx5-sayit/build/sayit.conf"
+        },
+        "postInstallScript": "linux/postinst.sh",
+        "postRemoveScript": "linux/postrm.sh"
+      },
+      "rpm": {
+        "recommends": [
+          "fcitx5"
+        ],
+        "files": {
+          "/usr/lib64/fcitx5/libfcitx5sayit.so": "../../addons/fcitx5-sayit/build/libfcitx5sayit.so",
+          "/usr/share/fcitx5/addon/sayit.conf": "../../addons/fcitx5-sayit/build/sayit.conf"
+        },
+        "postInstallScript": "linux/postinst.sh",
+        "postRemoveScript": "linux/postrm.sh"
+      },
+      "pacman": {
+        "files": {
+          "/usr/lib/fcitx5/libfcitx5sayit.so": "../../addons/fcitx5-sayit/build/libfcitx5sayit.so",
+          "/usr/share/fcitx5/addon/sayit.conf": "../../addons/fcitx5-sayit/build/sayit.conf"
+        },
+        "install": "../../sayit.install"
+      }
+    }
+  }
+}

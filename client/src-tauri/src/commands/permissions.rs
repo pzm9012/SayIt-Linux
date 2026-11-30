@@ -14,12 +14,33 @@ pub fn get_platform_permissions() -> Value {
         let status = crate::platform::macos::permissions::status(crate::keyboard::tap_active());
         serde_json::to_value(status).unwrap_or_else(|_| json!({ "platform": "macos" }))
     }
-    #[cfg(not(target_os = "macos"))]
+    // Linux：无 mac 式 TCC 授权体系（X11 钩子不依赖系统授权），麦克风由用户在
+    // WebKit 采集放行时即视为可用；扩展字段供诊断页展示 Linux 专属状态。
+    #[cfg(target_os = "linux")]
+    {
+        json!({
+            "platform": "linux",
+            "accessibility": true,
+            // 反映钩子线程真实状态（X11 断开 / evdev 未就绪时为 false），
+            // 诊断页据此判断快捷键是否真的生效。
+            "hotkeyActive": crate::keyboard::hook_active(),
+            "microphone": "authorized",
+            "secureInput": false,
+            "translocated": false,
+            "bundlePath": "",
+            "sessionType": crate::platform::linux::SessionKind::detect().as_str(),
+            "desktopEnvironment": crate::platform::linux::desktop_environment(),
+            "fcitx5Bridge": crate::platform::linux::fcitx5::connected(),
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         json!({
             "platform": std::env::consts::OS,
             "accessibility": true,
-            "hotkeyActive": true,
+            // 反映钩子线程真实状态（X11 断开 / evdev 未就绪时为 false），
+            // 诊断页据此判断快捷键是否真的生效。
+            "hotkeyActive": crate::keyboard::hook_active(),
             "microphone": "authorized",
             "secureInput": false,
             "translocated": false,

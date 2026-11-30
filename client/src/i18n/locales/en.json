@@ -1551,5 +1551,9 @@
   "voiceActions.search.test": "Test",
   "voiceActions.search.testing": "Testing…",
   "voiceActions.search.testNoKey": "No key to test: enter one, or answer with a DeepSeek model.",
-  "voiceActions.search.testOk": "Search works and returned {count} result(s)."
+  "voiceActions.search.testOk": "Search works and returned {count} result(s).",
+  "keyName.linux.MetaLeft": "Left Super",
+  "keyName.linux.MetaRight": "Right Super",
+  "fcitx5.statusRecording": "🎤 Recording {seconds}s",
+  "fcitx5.statusProcessing": "✨ Transcribing"
 }

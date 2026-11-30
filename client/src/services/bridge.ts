@@ -244,6 +244,26 @@ export function restoreSystemOutput() {
   return invoke<boolean>('restore_system_output')
 }
 
+// ─── Fcitx5 桥（Linux）───
+
+/** 更新（或清除）fcitx5 流式预编辑。仅 Linux 下有对应命令，失败由调用方静默处理。 */
+export function fcitx5UpdatePreedit(text: string, active: boolean) {
+  return invoke<void>('fcitx5_update_preedit', { text, active })
+}
+
+/**
+ * 在 fcitx5 候选栏显示/清除 SayIt 状态（录音中、转写中）。空串清除。
+ * Wayland 下悬浮窗会抢走目标应用焦点并让上屏失败，状态改由输入法候选栏显示。
+ */
+export function fcitx5SetStatus(text: string) {
+  return invoke<void>('fcitx5_set_status', { text })
+}
+
+/** fcitx5-sayit 桥接是否在线（诊断页展示）。 */
+export function fcitx5BridgeAvailable() {
+  return invoke<boolean>('fcitx5_bridge_available')
+}
+
 export function appendDebugLog(payload: unknown) {
   invoke('append_debug_log', { payload })
 }

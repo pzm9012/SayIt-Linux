@@ -1,0 +1,16 @@
+# SayIt 安装后提示：fcitx5-sayit 桥接插件装入 /usr/lib/fcitx5 后，运行中的 fcitx5
+# 不会热加载，需要用户在自己的会话里重启输入法。
+#
+# 刻意不在 hook 里执行 `fcitx5 -rd`：pacman hook 以 root 运行，在 root 会话里重启
+# fcitx5 会拉起一个拿不到用户 Wayland 连接的错误实例（KDE Wayland 下输入法由 KWin
+# 托管，参考 docs/LINUX.md 的安装脚本一节）。
+post_install() {
+  if command -v fcitx5 >/dev/null 2>&1; then
+    echo "SayIt: Fcitx5 桥接插件已安装到 /usr/lib/fcitx5/。"
+    echo "      请重启输入法以加载：fcitx5 -rd（或注销重新登录）。"
+  fi
+}
+
+post_upgrade() {
+  post_install
+}

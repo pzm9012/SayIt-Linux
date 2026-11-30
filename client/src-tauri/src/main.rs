@@ -198,6 +198,10 @@ fn prepare_main_window(app: &tauri::AppHandle, main_window: &tauri::WebviewWindo
     // 后台节流在 tauri.macos.conf.json 里用 backgroundThrottling 关掉。
     #[cfg(not(target_os = "windows"))]
     let _ = app;
+    // Linux：WebKitGTK 的 wry 后端没处理 permission-request 信号，getUserMedia 会被
+    // WebKit 默认拒绝（录音无声）。挂 UserMedia 放行处理器，必须在窗口显示前调用。
+    #[cfg(target_os = "linux")]
+    platform::linux::webkit::setup_permissions(main_window);
     let ico_bytes = include_bytes!("../icons/icon.ico");
     if let Ok(icon) = tauri::image::Image::from_bytes(ico_bytes) {
         let _ = main_window.set_icon(icon);
@@ -550,6 +554,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     platform::macos::appkit::disable_webkit_smart_substitutions();
 
+    // Linux：NVIDIA 专有驱动 + WebKitGTK DMABUF 渲染器黑窗，赶在 GTK 初始化前兜底。
+    #[cfg(target_os = "linux")]
+    platform::linux::webkit::ensure_nvidia_dmabuf_workaround();
+
     let db_path = dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("com.sayit.app")
@@ -659,6 +667,47 @@ fn main() {
         // 单实例锁：必须作为第一个插件注册。第二次启动时不新开进程，
         // 而是唤起已有窗口，避免两个客户端同时收全局热键、各插一份文本。
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // Linux：Wayland 原生应用的按键进不了 XWayland 的 X11 钩子（Phase 3 的
+            // Portal/evdev 落地前），过渡方案是 KDE 自定义命令快捷键 → CLI 触发：
+            //   sayit --toggle-hands-free   免提开/关（与钩子发同一事件）
+            //   sayit --toggle-ai-cleanup   AI 整理开关
+            //   sayit --cancel              取消录音/处理/结果卡（同 Esc 闸门）
+            #[cfg(target_os = "linux")]
+            {
+                let mut handled = false;
+                for arg in &args {
+                    match arg.as_str() {
+                        "--toggle-hands-free" => {
+                            handled = true;
+                            crate::commands::system::write_log_line(
+                                "[RUST] [hf] toggle via cli",
+                            );
+                            let _ = app.emit("toggle-hands-free", serde_json::json!({
+                                "source": "cli",
+                                "vk": 0,
+                            }));
+                        }
+                        "--toggle-ai-cleanup" => {
+                            handled = true;
+                            crate::commands::system::write_log_line(
+                                "[RUST] [ai-toggle] toggle via cli",
+                            );
+                            let _ = app.emit("toggle-ai-cleanup", serde_json::json!({
+                                "source": "cli",
+                                "vk": 0,
+                            }));
+                        }
+                        "--cancel" => {
+                            handled = true;
+                            crate::keyboard::emit_escape_action_for_bridge(app);
+                        }
+                        _ => {}
+                    }
+                }
+                if handled {
+                    return;
+                }
+            }
             // macOS：登录项带 --minimized 启动时 SayIt 可能已经在跑（用户先手动打开了），
             // 这时把启动请求交给已有实例就够了，不能把主窗口调出来。
             #[cfg(target_os = "macos")]
@@ -683,6 +732,10 @@ fn main() {
             // 把 SayIt 当普通应用不带参数地拉起来（那样主窗口会在登录后弹出来，见 appkit.rs）。
             #[cfg(target_os = "macos")]
             platform::macos::appkit::disable_relaunch_on_login();
+            // Linux：连 fcitx5-sayit 桥（订阅 HotkeyTriggered → Esc 取消）。插件未装/未运行
+            // 时不阻塞启动，inject/context 会回落剪贴板粘贴与空上下文。
+            #[cfg(target_os = "linux")]
+            platform::linux::fcitx5::init(app.handle().clone());
             // SayIt's main window and lazy overlay share one WebView2 user-data directory.
             // Per-window browser arguments violate WebView2's environment compatibility
             // contract. Fail loudly during startup instead of leaving a half-working app
@@ -709,6 +762,11 @@ fn main() {
 
             let hook: tauri::State<KeyboardHookManager> = app.state();
             hook.start(app.handle(), &ptt_str, &hf_str, &ai_toggle_str);
+
+            // Linux Wayland：注册 Portal GlobalShortcuts（X11 钩子在 Wayland 原生应用
+            // 上不可达；首次注册时 KDE 弹对话框让用户确认绑定，之后持久化）。
+            #[cfg(target_os = "linux")]
+            platform::linux::wayland::start_global_shortcuts(app.handle().clone(), &hf_str, &ai_toggle_str);
 
             // 每 60s 记录一次键盘钩子健康快照（[ptt-watchdog] 日志行），
             // 用于排查"过一段时间后 Alt 说话没反应"这类间歇性问题：
@@ -886,6 +944,9 @@ fn main() {
             commands::shortcuts::get_ptt_physical_key_states,
             commands::shortcuts::set_escape_action_mode,
             commands::shortcuts::set_card_hotkeys,
+            commands::fcitx5::fcitx5_update_preedit,
+            commands::fcitx5::fcitx5_set_status,
+            commands::fcitx5::fcitx5_bridge_available,
             commands::shortcuts::set_ptt_lab_config,
             commands::shortcuts::begin_shortcut_capture,
             commands::shortcuts::end_shortcut_capture,
@@ -1002,6 +1063,11 @@ fn main() {
                 }
             }
             if let tauri::RunEvent::Exit = event {
+                // Linux：退出前解除 fcitx5 桥的 Esc 拦截。否则插件会带着
+                // dictationActive=true 的状态留在 fcitx5 进程里，把 Esc 一直吞掉
+                // （用户在 Konsole 里按 Esc 完全无效）。插件侧另有 TTL 兜底。
+                #[cfg(target_os = "linux")]
+                platform::linux::fcitx5::set_dictation_state(false, false);
                 commands::system::install_pending_update_on_exit(app_handle);
             }
         });

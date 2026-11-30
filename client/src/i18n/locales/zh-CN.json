@@ -1551,5 +1551,9 @@
   "voiceActions.search.test": "测试",
   "voiceActions.search.testing": "测试中…",
   "voiceActions.search.testNoKey": "没有可用的密钥：请填写，或让回答使用 DeepSeek 模型。",
-  "voiceActions.search.testOk": "搜索可用，返回了 {count} 条结果。"
+  "voiceActions.search.testOk": "搜索可用，返回了 {count} 条结果。",
+  "keyName.linux.MetaLeft": "左 Super",
+  "keyName.linux.MetaRight": "右 Super",
+  "fcitx5.statusRecording": "🎤 录音中 {seconds}s",
+  "fcitx5.statusProcessing": "✨ 转写中"
 }

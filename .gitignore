@@ -70,3 +70,13 @@ runtime/
 
 # macOS 发布产物（scripts/macos/build-release.sh）
 client/dist-macos/
+
+# ── Linux 打包产物 ──
+*.pkg.tar.zst
+/pkg/
+.zcode/
+client/src-tauri/gen/squashfs-root/
+addons/fcitx5-sayit/build/
+.npm-cache/
+.cargo-home/
+.cache-tauri/

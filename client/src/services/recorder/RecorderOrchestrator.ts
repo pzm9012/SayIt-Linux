@@ -17,6 +17,7 @@ import { renderTranslatePrompt } from '../voiceActions/prompts'
 import { languageName } from '../voiceActions/languages'
 import { askQuestion, describeAskSearchNote } from '../voiceActions/ask'
 import { isStreamingDisplayReady } from '@/lib/asrModels'
+import { IS_LINUX } from '@/lib/platform'
 import {
   getActivePresetId,
   getPromptPresets,
@@ -229,6 +230,10 @@ export class RecorderOrchestrator {
   private activeMic: { label: string; isVirtual: boolean | null } | null = null
   /** 标记本次录音是否已施加系统静音，用于配对恢复。 */
   private systemMuteApplied = false
+  /** Linux：fcitx5 预编辑上次发送时间（流式 partial 限频用）。 */
+  private lastPreeditSentAt = 0
+  /** Linux：录音期间每秒刷新一次 fcitx5 候选栏（首帧可能因还没拿到输入上下文而丢失）。 */
+  private statusTickerId: ReturnType<typeof setInterval> | null = null
   /** 延迟静音定时器（等提示音播完再静音）。 */
   private systemMuteTimerId: ReturnType<typeof setTimeout> | null = null
   private clientRuntimeInfo: ClientRuntimeInfo | null = null
@@ -855,6 +860,14 @@ export class RecorderOrchestrator {
 
   // ── State machine ──
 
+  /** 停掉 fcitx5 候选栏的录音计时刷新（进入转写/结束/异常路径都要调）。 */
+  private stopStatusTicker() {
+    if (this.statusTickerId) {
+      clearInterval(this.statusTickerId)
+      this.statusTickerId = null
+    }
+  }
+
   private transition(to: RecorderState): boolean {
     const pair = [this.state, to] as [RecorderState, RecorderState]
     const valid = VALID_TRANSITIONS.some(([f, t]) => f === pair[0] && t === pair[1])
@@ -864,6 +877,29 @@ export class RecorderOrchestrator {
     }
     addRuntimeEvent('info', 'recorder', 'State changed', { from: this.state, to })
     this.state = to
+    // Linux：把录音状态显示在 fcitx5 候选栏。Wayland 下不能用悬浮窗做这件事——
+    // 窗口 show 会抢走目标应用焦点，fcitx5 随即关掉其输入上下文，上屏必然失败。
+    // 桥不可用时静默失败（非 Linux / 未装插件 / 无聚焦输入框）。
+    if (IS_LINUX) {
+      this.stopStatusTicker()
+      if (to === 'recording') {
+        // 首帧常因「录音刚启动时 fcitx5 还没拿到输入上下文」而丢失，所以录音期间
+        // 每秒刷新一次：既保证文字最终出现，也顺带把计时显示给用户。
+        let sec = 0
+        const push = () => void bridge
+          .fcitx5SetStatus(t('fcitx5.statusRecording', { seconds: sec }))
+          .catch(() => {})
+        push()
+        this.statusTickerId = setInterval(() => {
+          sec += 1
+          push()
+        }, 1000)
+      } else if (to === 'processing') {
+        void bridge.fcitx5SetStatus(t('fcitx5.statusProcessing')).catch(() => {})
+      } else {
+        void bridge.fcitx5SetStatus('').catch(() => {})
+      }
+    }
     this.onStateChange?.(to)
     return true
   }
@@ -962,6 +998,8 @@ export class RecorderOrchestrator {
     this.overlayService.stopListeningTicker()
     this.overlayService.resetWarnings()
     this.overlayService.resetStreamingText()
+    // Linux：清掉 fcitx5 预编辑（录音结束后目标输入框不留残影）
+    if (IS_LINUX) void bridge.fcitx5UpdatePreedit('', false).catch(() => {})
     this.overlayService.setModeLabel('')
     // 安全网：若仍处于我们施加的系统静音中，确保恢复
     this.restoreSystemMuteIfNeeded()
@@ -1099,6 +1137,15 @@ export class RecorderOrchestrator {
         // 仅在录音进行中把流式中间结果推给悬浮窗；下一次 listening 心跳会带上它一起渲染
         if (this.state !== 'recording') return
         this.overlayService.setStreamingText(text)
+        // Linux：同步写入 fcitx5 预编辑，目标输入框内实时预览（失败静默，如无桥接/无焦点）。
+        // partial 可能每几十毫秒一条，限频 100ms 防止 D-Bus 调用在桥上排队。
+        if (IS_LINUX) {
+          const now = Date.now()
+          if (now - this.lastPreeditSentAt >= 100) {
+            this.lastPreeditSentAt = now
+            void bridge.fcitx5UpdatePreedit(text, true).catch(() => {})
+          }
+        }
       },
 
       onASR: (result) => {

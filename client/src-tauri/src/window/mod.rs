@@ -266,6 +266,35 @@ impl WindowState {
             show_id, state_name, self.created_at.elapsed().as_secs(), gdi, user_obj, overlay_visible,
         ));
 
+        // Wayland：录音期的悬浮窗会抢走目标应用焦点（KWin 在 xdg_toplevel 映射时
+        // 必定激活它，GTK 的 accept_focus/focus_on_map 压不住）。目标应用失焦后
+        // fcitx5 会关掉它的输入上下文，转写完成时 CommitText 直接报 no_focused_ic，
+        // 上屏失败。而 Wayland 没有"显示但不取焦点"的通用能力（除 layer-shell）。
+        //
+        // 折中：这些瞬态状态（录音中/转写中）**不显示窗口**，只把状态推给隐藏的
+        // webview；等结果卡（需要用户交互）再显示——那时文本注入已经完成。
+        // X11 会话不受影响（XTEST 不依赖输入上下文）。
+        #[cfg(target_os = "linux")]
+        {
+            let transient = matches!(state_name.as_str(), "listening" | "waiting" | "processing");
+            if transient
+                && crate::platform::linux::SessionKind::detect()
+                    == crate::platform::linux::SessionKind::Wayland
+            {
+                write_log_line(&format!(
+                    "[overlay-health] present skipped (wayland transient state={state_name}) show_id={show_id}"
+                ));
+                // 上一次留下的窗口（如结果卡）要收起来，否则它继续占着焦点。
+                if let Some(overlay) = app.get_webview_window("overlay") {
+                    if overlay.is_visible().unwrap_or(false) {
+                        let _ = overlay.hide();
+                    }
+                }
+                self.emit_latest(app, false);
+                return show_id;
+            }
+        }
+
         if self.ensure_visible(app, show_id) {
             self.emit_latest(app, true);
         }
@@ -758,6 +787,9 @@ impl WindowState {
         };
 
         let position_error = self.apply_native_layout(app, &overlay, &layout);
+        // 先设交互性再 show：set_focus_on_map 只对「下一次 map」生效，放在 show
+        // 之后设置的话本次映射拿不到，Wayland 下窗口仍会抢焦点。
+        set_overlay_interactivity(&overlay, layout.is_interactive());
         let show_error = show_overlay_window(&overlay).err();
         #[cfg(not(target_os = "macos"))]
         let top_error = overlay.set_always_on_top(true).err().map(|error| format!("{:?}", error));
@@ -768,6 +800,8 @@ impl WindowState {
         // set_always_on_top(true) 在状态未变时可能是 no-op，这里再用原生 SetWindowPos 强制
         // 把窗口顶到 topmost 带最上层，确保即使下方已有别的置顶窗口也能压过它。
         reassert_overlay_topmost(app);
+        // show 之后再补一次：未显示时 set_ignore_cursor_events 被跳过（GdkWindow
+        // 尚未 realize，tao 会 panic），显示后按当前布局补设。
         set_overlay_interactivity(&overlay, layout.is_interactive());
 
         let snapshot = overlay_window_snapshot(app);
@@ -1024,7 +1058,18 @@ fn reassert_overlay_topmost(app: &AppHandle) {
     });
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Linux（X11）：toggle always_on_top 触发真正的状态下发（true→true 可能是 no-op），
+/// 再改回 true。X11 上 EWMH "_NET_WM_STATE ABOVE" 足以把窗口抬回最前；
+/// Wayland 纯会话下置顶由合成器决定（Phase 3 的 layer-shell 接管），这里是尽力而为。
+#[cfg(target_os = "linux")]
+fn reassert_overlay_topmost(app: &AppHandle) {
+    let Some(overlay) = app.get_webview_window("overlay") else { return };
+    if overlay.set_always_on_top(false).is_ok() {
+        let _ = overlay.set_always_on_top(true);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn reassert_overlay_topmost(_app: &AppHandle) {}
 
 /// 显示悬浮窗且不抢焦点。
@@ -1049,7 +1094,19 @@ fn show_overlay_window(overlay: &tauri::WebviewWindow) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        overlay.show().map_err(|error| format!("{:?}", error))
+        let result = overlay.show().map_err(|error| format!("{:?}", error));
+        // Linux：显示后窗口才 realize，补设创建时被跳过的点击穿透状态。
+        #[cfg(target_os = "linux")]
+        if result.is_ok() {
+            let state = overlay.app_handle().state::<WindowState>();
+            let interactive = state
+                .overlay_layout
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_interactive();
+            let _ = overlay.set_ignore_cursor_events(!interactive);
+        }
+        result
     }
 }
 
@@ -1376,6 +1433,42 @@ fn overlay_window_snapshot(app: &AppHandle) -> Value {
 }
 
 fn set_overlay_interactivity(overlay: &tauri::WebviewWindow, interactive: bool) {
+    // GTK 不是线程安全的，而本函数的调用方多为 Tauri IPC 工作线程（present_overlay
+    // 是 async command）。统一投递到主线程执行；投递是异步的，但主线程队列 FIFO，
+    // 与紧随其后的 show 调用顺序一致。
+    let overlay = overlay.clone();
+    let _ = overlay.clone().run_on_main_thread(move || {
+        apply_overlay_interactivity(&overlay, interactive);
+    });
+}
+
+/// 真正执行设置的内部函数：**只在主线程调用**。
+fn apply_overlay_interactivity(overlay: &tauri::WebviewWindow, interactive: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        // Wayland：构建时的 `focused(false)` 只是 hint，xdg_toplevel 在 show 时
+        // compositor 仍会激活它 -> 目标应用（如 Firefox）失去输入焦点 -> fcitx5
+        // 的输入上下文失效，上屏报 no_focused_ic。GTK 层关掉「映射时取焦点」与
+        // 「接受焦点」，让纯展示态不抢焦点；卡片态（interactive）才允许获得焦点，
+        // 保证复制按钮等能点。
+        //
+        // 必须在 show 之前设置：set_focus_on_map 只影响下一次 map。所以这段放在
+        // 下面的 early-return 之前——窗口未显示时也照样设置（GTK 属性不依赖 realize）。
+        use gtk::prelude::GtkWindowExt;
+        if let Ok(window) = overlay.gtk_window() {
+            window.set_focus_on_map(interactive);
+            window.set_accept_focus(interactive);
+        }
+
+        // 窗口尚未显示时 GTK 还没 realize，GdkWindow 不存在；tao 处理
+        // set_ignore_cursor_events(true) 时对 None unwrap 会直接 panic（tao
+        // event_loop.rs 的 CursorIgnoreEvents 分支）。未显示的窗口本来就收不到
+        // 鼠标事件，跳过；show_overlay_window 显示后会按当前布局补设。
+        if !interactive && !overlay.is_visible().unwrap_or(false) {
+            return;
+        }
+    }
+
     let _ = overlay.set_ignore_cursor_events(!interactive);
 }
 

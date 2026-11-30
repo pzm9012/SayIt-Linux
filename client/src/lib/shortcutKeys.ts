@@ -9,7 +9,7 @@
  */
 
 import { t, type TranslationKey } from '@/i18n'
-import { IS_MAC } from '@/lib/platform'
+import { IS_LINUX, IS_MAC } from '@/lib/platform'
 
 export interface SingleKeyDef {
   /** 存入设置、也等于 DOM KeyboardEvent.code */
@@ -230,8 +230,18 @@ const MAC_TRANSLATED_KEY_NAMES: Record<string, TranslationKey> = {
   Fn: 'keyName.mac.Fn',
 }
 
+/** Linux 上修饰键的显示名（Win 键在 Linux 语义是 Super），覆盖 Windows 名称。 */
+const LINUX_TRANSLATED_KEY_NAMES: Record<string, TranslationKey> = {
+  MetaLeft: 'keyName.linux.MetaLeft',
+  MetaRight: 'keyName.linux.MetaRight',
+}
+
 function translatedKeyName(code: string): TranslationKey | undefined {
-  return (IS_MAC ? MAC_TRANSLATED_KEY_NAMES[code] : undefined) ?? TRANSLATED_KEY_NAMES[code]
+  return (
+    (IS_MAC ? MAC_TRANSLATED_KEY_NAMES[code] : undefined)
+    ?? (IS_LINUX ? LINUX_TRANSLATED_KEY_NAMES[code] : undefined)
+    ?? TRANSLATED_KEY_NAMES[code]
+  )
 }
 
 /** 单键显示名（未知原样返回）。 */
@@ -279,6 +289,20 @@ export function displayAccelerator(accelerator: string): string[] {
       Minus: '-',
       Equal: '=',
     }
+    : IS_LINUX
+    ? {
+      // Linux：Win 键语义是 Super；CommandOrControl 在 Linux 解析为 Ctrl
+      CommandOrControl: 'Ctrl',
+      Control: 'Ctrl',
+      Ctrl: 'Ctrl',
+      Super: 'Super',
+      Meta: 'Super',
+      Alt: 'Alt',
+      Option: 'Alt',
+      Shift: 'Shift',
+      Space: 'Space',
+      Return: 'Enter',
+    }
     : {
       CommandOrControl: 'Ctrl',
       Control: 'Ctrl',
@@ -311,6 +335,10 @@ export function eventToAccelerator(event: KeyboardEvent): string | null {
   if (IS_MAC) {
     // mac 上 ⌘ 与 ⌃ 是两个键：⌘ 存成 CommandOrControl（在 mac 上就是 ⌘），⌃ 单独存 Control
     if (event.metaKey) parts.push('CommandOrControl')
+    if (event.ctrlKey) parts.push('Control')
+  } else if (IS_LINUX) {
+    // Linux：Super 键单独存（CommandOrControl 在 Linux 解析为 Ctrl，会把 Super 组合绑错键）
+    if (event.metaKey) parts.push('Super')
     if (event.ctrlKey) parts.push('Control')
   } else if (event.ctrlKey || event.metaKey) {
     parts.push('CommandOrControl')

@@ -10,6 +10,21 @@ pub(crate) use macos::{tap_active, SAYIT_EVENT_MARKER};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{set_tap_combos, tap_combo_for_accelerator, TapCombo, TapComboAction};
 
+/// Linux 键盘事件源（X11：XInput2 passive grab；事件源结构与 macos.rs 同构）。
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::hook_active;
+
+/// 其它平台：Windows 的钩子装好即视为活跃（沿用原先硬编码的 true）。
+/// 之前只有 Linux 定义了 `hook_active`，而 `commands/permissions.rs` 的非 mac 分支
+/// 无条件调用它，导致 Windows 构建直接编译失败。
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn hook_active() -> bool {
+    true
+}
+
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -185,6 +200,26 @@ fn escape_action_mode_name(mode: u32) -> &'static str {
     }
 }
 
+/// Linux：录音期 Esc 取消走 fcitx5 插件吞键（InputContextKeyEvent 在 IME 内部，
+/// X11 抓键看不到 Wayland/IME 焦点下的按键）。插件发出 HotkeyTriggered("escape_cancel")
+/// 信号后，fcitx5.rs 调到这里，用与 HookAction::Escape 相同的事件载荷发给前端。
+/// Esc 动作未布防（off / 过期）时静默忽略。
+#[cfg(target_os = "linux")]
+pub fn emit_escape_action_for_bridge(app: &AppHandle) {
+    let (mode, token) = active_escape_action();
+    if mode == ESCAPE_MODE_OFF {
+        return;
+    }
+    let mode_name = escape_action_mode_name(mode);
+    crate::commands::system::write_log_line(&format!(
+        "[RUST] [escape] fcitx5 bridge action mode={mode_name} token={token}"
+    ));
+    let _ = app.emit("escape-action", serde_json::json!({
+        "mode": mode_name,
+        "token": token,
+    }));
+}
+
 // ── 悬浮窗卡片快捷键（与卡片生命周期绑定的临时组合键）──
 //
 // 为什么不能用 global_shortcut 注册 Ctrl+C：那是**永久**占用，用户在别的程序里
@@ -260,7 +295,13 @@ fn current_foreground_hwnd() -> isize {
     crate::platform::macos::ax::focused_application_pid().unwrap_or(0) as isize
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Linux：用前台窗口的 pid 代替窗口句柄（与 mac 一致，卡片快捷键只需判断「用户切没切走」）。
+#[cfg(target_os = "linux")]
+fn current_foreground_hwnd() -> isize {
+    crate::platform::linux::x11::shared_active_pid()
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn current_foreground_hwnd() -> isize {
     0
 }
@@ -282,7 +323,7 @@ fn active_card_hotkeys() -> (u32, u64) {
 }
 
 /// 前台窗口是否仍是卡片弹出时那个。记录值为 0（取不到）时一律放过校验。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn card_hotkey_foreground_matches() -> bool {
     let expected = CARD_HOTKEY_FOREGROUND.load(Ordering::SeqCst);
     if expected == 0 {
@@ -499,12 +540,12 @@ impl PttKeyConfig {
 ///
 /// **不能是 Shift**：长按右 Shift 约 8 秒会触发 Windows 筛选键，那之后我们收不到
 /// 这次「松开」，录音不会随手指抬起而结束。
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux"))]
 const DEFAULT_PTT_SETTING: &str = "ControlRight";
 #[cfg(target_os = "macos")]
 const DEFAULT_PTT_SETTING: &str = "AltRight";
-/// 与 DEFAULT_PTT_SETTING 对应的键：Windows 右 Ctrl，macOS 右 ⌥（MacBook 没有右 Ctrl）。
-#[cfg(not(target_os = "macos"))]
+/// 与 DEFAULT_PTT_SETTING 对应的键：Windows/Linux 右 Ctrl，macOS 右 ⌥（MacBook 没有右 Ctrl）。
+#[cfg(any(windows, target_os = "linux"))]
 const DEFAULT_PTT_VK: u32 = 0xA3;
 #[cfg(target_os = "macos")]
 const DEFAULT_PTT_VK: u32 = 0xA5;
@@ -732,7 +773,7 @@ struct HookSharedState {
 }
 
 /// Message sent from the hook callback (non-blocking) to the dispatcher thread.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[allow(dead_code)]
 enum HookAction {
     PttDown { vk: u32, gen: u64 },
@@ -940,6 +981,17 @@ unsafe fn is_ptt_member_physically_down(vk: u32) -> bool {
     configured_key_down || mapped_side_button_down
 }
 
+/// Linux：evdev 激活时查物理键态表（覆盖 Wayland 原生应用），
+/// 否则查 X11 `query_keymap` 位图 + XIQueryPointer（XWayland）。两者都不可用返回
+/// false，成员看门狗会把 repeat 静默超时的成员安全释放，不会误拼组合。
+#[cfg(target_os = "linux")]
+unsafe fn is_ptt_member_physically_down(vk: u32) -> bool {
+    if crate::platform::linux::evdev::is_active() {
+        return crate::platform::linux::evdev::is_physically_down(vk);
+    }
+    crate::platform::linux::x11::shared_is_physically_down(vk)
+}
+
 /// 供 WebView 聚焦回退路径确认组合成员的真实物理状态。
 /// 返回值与输入 code 一一对应；未知 code 安全返回 false。
 pub fn ptt_physical_key_states(codes: &[String]) -> Vec<bool> {
@@ -965,7 +1017,18 @@ pub fn ptt_physical_key_states(codes: &[String]) -> Vec<bool> {
             .collect();
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    // Linux：evdev（Wayland 全覆盖）或 X11 位图（XWayland），按激活的后端分发。
+    #[cfg(target_os = "linux")]
+    {
+        return codes
+            .iter()
+            .map(|code| {
+                vk_for_ptt_code(code).is_some_and(|vk| unsafe { is_ptt_member_physically_down(vk) })
+            })
+            .collect();
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         vec![false; codes.len()]
     }
@@ -973,7 +1036,7 @@ pub fn ptt_physical_key_states(codes: &[String]) -> Vec<bool> {
 
 /// 新成员 down 到来前，先清掉其它成员中物理上已经松开的残位。
 /// 这既覆盖录音结束后的漏 up，也避免在 1.5 秒后台看门狗窗口内误拼出完整组合。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 unsafe fn reconcile_stale_ptt_members_before_down(
     state: &HookSharedState,
     current_index: usize,
@@ -993,7 +1056,7 @@ unsafe fn reconcile_stale_ptt_members_before_down(
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn queue_ptt_release(
     sender: &std::sync::mpsc::Sender<HookAction>,
     active_generation: &AtomicU64,
@@ -1023,7 +1086,7 @@ fn queue_ptt_release(
 /// 活动代次可能因任一成员正常 up 而结束，但其它成员的 up 仍可能丢失；如果只让录音
 /// watchdog 工作到代次结束，残留位会把下一次单键误拼成完整组合。此线程存活期等于 hook，
 /// 会持续清理每个已物理松开且 repeat 静默足够久的成员，并在仍有活动代次时补发一次 up。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn spawn_ptt_member_watchdog(
     state: Arc<HookSharedState>,
     action_tx: std::sync::mpsc::Sender<HookAction>,
@@ -1130,7 +1193,7 @@ fn emit_ptt_release(state: &HookSharedState, vk: u32, gen: u64, reason: &'static
     let _ = state.app_handle.emit("ptt-up", &event);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn spawn_ptt_release_watchdog(
     state: Arc<HookSharedState>,
     action_tx: std::sync::mpsc::Sender<HookAction>,
@@ -1300,10 +1363,10 @@ fn spawn_ptt_release_watchdog(
 /// RAII 计时器：测量 `low_level_keyboard_proc` 单次调用耗时，drop 时更新
 /// `MAX_CALLBACK_DURATION_US`。用 Drop 而非在每个 return 点手写更新，这样
 /// 无论函数从哪条路径返回都会被覆盖到，不会漏记。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct CallbackTimer(std::time::Instant);
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 impl Drop for CallbackTimer {
     fn drop(&mut self) {
         let elapsed_us = self.0.elapsed().as_micros() as u64;
@@ -1361,6 +1424,7 @@ pub fn spawn_health_watchdog() {
             // last_refresh_ms 只有 Windows 的「钩子被摘」判据用得到
             #[cfg_attr(not(windows), allow(unused_mut, unused_variables))]
             let mut last_refresh_ms: i64 = 0;
+            #[cfg_attr(not(windows), allow(unused_mut, unused_variables))]
             let mut refresh_logged_at_ms: i64 = 0;
             loop {
                 // 15 秒查一次：钩子被摘后最多一刻钟内（有输入的前提下）就能装回来。
@@ -1428,7 +1492,7 @@ pub fn spawn_health_watchdog() {
 
 /// Dispatcher 线程：日志与 emit（可能阻塞）都在这里做，钩子回调只往队列里投递。
 /// Windows 的低级钩子与 macOS 的 event tap 共用这一份，事件名和载荷只有一处定义。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn spawn_dispatcher(
     dispatch_state: Arc<HookSharedState>,
     action_rx: std::sync::mpsc::Receiver<HookAction>,
@@ -1723,6 +1787,11 @@ impl KeyboardHookManager {
                 let _ = thread_id;
                 macos::request_tap_thread_stop();
             }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = thread_id;
+                linux::request_hook_thread_stop();
+            }
         }
 
         // 等 hook 线程卸载钩子，并等它内部的 dispatcher 处理 Shutdown 后真正退出。
@@ -1735,7 +1804,7 @@ impl KeyboardHookManager {
             }
         }
 
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if let Some(state) = self.shared_state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             // 安装失败/panic 时 hook 线程可能没机会排 up；至少不要把 native 状态留住。
             clear_ptt_members(state);
@@ -1950,7 +2019,13 @@ impl KeyboardHookManager {
         macos::hook_thread(state, tx);
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    /// Linux：委托给 linux.rs 的事件源（XInput2 passive grab + 共享状态机）。
+    #[cfg(target_os = "linux")]
+    fn hook_thread(state: Arc<HookSharedState>, tx: std::sync::mpsc::Sender<u32>) {
+        linux::hook_thread(state, tx);
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     fn hook_thread(_state: Arc<HookSharedState>, tx: std::sync::mpsc::Sender<u32>) {
         let _ = tx.send(0);
         // No-op on non-Windows
@@ -2606,7 +2681,7 @@ mod tests {
         // 这次按住产生的 repeat 照常忽略
         assert_eq!(begin_hf_press_checked(&down, &last, 51_533), HfPress::Repeat);
     }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     use super::queue_ptt_release;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -2817,7 +2892,7 @@ mod tests {
         assert!(complete_ptt_release(&active_generation, new_gen));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn disconnected_dispatcher_releases_native_ptt_state() {
         let active_generation = AtomicU64::new(0);

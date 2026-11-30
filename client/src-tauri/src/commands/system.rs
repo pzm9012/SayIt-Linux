@@ -798,10 +798,11 @@ pub fn install_downloaded_update(
         write_log_line(&format!("[update] installer launched by user (relaunch={})", relaunch));
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    // Linux：AppImage 自替换（当前以 AppImage 运行且下载的更新也是 AppImage 时）。
+    // deb / Arch 包安装需要 root，走系统包管理器更新，不做进程内覆盖。
+    #[cfg(target_os = "linux")]
     {
-        let _ = (&file_path, relaunch);
-        return Err("Automatic installation is not supported on this platform".to_string());
+        return install_linux_update(&file_path, relaunch, &app);
     }
 
     // Windows：等安装窗口出现了再退出，见 exit_when_installer_window_shows。
@@ -812,12 +813,79 @@ pub fn install_downloaded_update(
         return Ok(());
     }
 
-    // 退出当前应用，让安装程序能够覆盖 exe 文件
-    #[cfg(not(target_os = "windows"))]
+    // macOS：退出当前应用，让安装程序能够覆盖 exe 文件
+    #[cfg(target_os = "macos")]
     {
         app.exit(0);
         Ok(())
     }
+}
+
+/// Linux 更新安装：仅支持 AppImage 自替换（当前以 AppImage 运行时）。
+/// deb / Arch 包安装需要 root，请用系统包管理器更新，不做进程内覆盖。
+#[cfg(target_os = "linux")]
+fn install_linux_update(file_path: &str, relaunch: bool, app: &AppHandle) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    let Some(self_path) = std::env::var_os("APPIMAGE").map(PathBuf::from) else {
+        return Err(
+            "当前非 AppImage 运行：请用系统包管理器更新（sudo pacman -U / apt install），或重新下载最新包"
+                .to_string(),
+        );
+    };
+    let new_file = Path::new(file_path);
+    let mut header = [0u8; 12];
+    let is_appimage = std::fs::File::open(new_file)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok()
+        // ELF 魔数 + AppImage type-2 魔数（偏移 8 处 "AI\x02"）
+        && header[0..4] == [0x7f, b'E', b'L', b'F']
+        && header[8..11] == [b'A', b'I', 0x02];
+    if !is_appimage {
+        return Err("下载的更新包不是 AppImage：请用系统包管理器更新（deb / pacman）".to_string());
+    }
+
+    // 同目录 .new 临时文件 + rename：同文件系统内原子替换，运行中也能替换
+    let staging = self_path.with_extension("new");
+    if let Err(error) = std::fs::copy(new_file, &staging) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("复制更新包失败: {error}"));
+    }
+    if let Err(error) = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("设置可执行位失败: {error}"));
+    }
+    std::fs::rename(&staging, &self_path).map_err(|e| format!("替换 AppImage 失败: {e}"))?;
+    write_log_line(&format!(
+        "[update] appimage replaced self={self_path:?} new={new_file:?} relaunch={relaunch}"
+    ));
+
+    if relaunch {
+        // 不能直接 spawn：新进程会比我们退出更早地抢 single-instance 锁，被当成
+        // 第二次启动直接退出，用户看到的是「更新后应用消失」。让 shell 先等本进程
+        // 退出再 exec，锁自然已释放。
+        //
+        // 等待有上限（30s）且退出后再补 0.3s：本进程若被 init 之前的父进程留着成为
+        // 僵尸，`kill -0` 会一直成功，无上限就成了死循环；那段余量覆盖锁的释放。
+        let pid = std::process::id();
+        let script = format!(
+            "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; \
+             sleep 0.3; exec \"$0\""
+        );
+        match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .arg(&self_path)
+            .spawn()
+        {
+            Ok(_) => write_log_line(&format!("[update] relaunch armed after pid={pid} exits")),
+            Err(error) => write_log_line(&format!("[update] relaunch spawn failed: {error}")),
+        }
+    }
+    app.exit(0);
+    Ok(())
 }
 
 /// 最多等这么久。超时也退出：安装程序要等 SayIt 退出才能覆盖 exe，不能一直等下去。

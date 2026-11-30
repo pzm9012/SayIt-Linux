@@ -12,7 +12,10 @@ tauri-build = { version = "2", features = [] }
 # 与 tauri.conf.json 的 app.macOSPrivateApi 必须同时开关（tauri-build 会对账）。
 tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico", "macos-private-api"] }
 tauri-plugin-shell = "2"
-tauri-plugin-dialog = "2"
+# 关闭默认的 gtk3 对话框后端：它与 tauri 2.13 → webkit2gtk 3 的 gtk-sys 0.19
+# 在 `links = "gtk-3"` 上硬冲突。Linux 改走 xdg-portal（KDE/GNOME 默认有
+# xdg-desktop-portal），Windows/macOS 用各自的原生对话框，无需该 feature。
+tauri-plugin-dialog = { version = "2", default-features = false }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
@@ -31,10 +34,8 @@ base64 = "0.22"
 # 校验更新安装包的 SHA-512（manifest 里给的是 Base64 编码）。安装包下载后会在临时
 # 目录里等到用户点更新，驻留时间可能很长，装之前必须确认它还是我们下载的那一个。
 sha2 = "0.10.8"
-reqwest = { version = "0.12", features = ["json", "stream", "multipart"] }
 regex = "1"
 futures-util = "0.3"
-tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 once_cell = "1"
 flate2 = "1"
 tokio = { version = "1", features = ["rt", "macros", "time", "fs"] }
@@ -106,6 +107,60 @@ webview2-com = "0.38"
 # webview2-com 0.38 用的 COM 基础类型（Interface::cast、PWSTR）。上面的 windows 0.58 是另一套类型，
 # 不能混用；挂 ServerCertificateErrorDetected 时要把 ICoreWebView2 cast 成 ICoreWebView2_14。
 windows-core = "0.61"
+
+# TLS 后端按平台分段（not(linux) 与 linux 两个段互斥，features 不会互相合并）：
+# Windows/macOS 保持 native-tls（schannel / Security.framework）现状不动；
+# Linux 切到 rustls——openssl-sys 0.9 只支持 OpenSSL 3.x，滚动发行版（CachyOS/Arch）的
+# OpenSSL 4.x 会直接构建失败。rustls-tls-native-roots 读系统证书库（/etc/ssl/certs），
+# 证书来源与原 native-tls 一致；补上 charset/http2 保持与 default features 行为对齐。
+[target.'cfg(not(target_os = "linux"))'.dependencies.reqwest]
+version = "0.12"
+features = ["json", "stream", "multipart"]
+
+[target.'cfg(not(target_os = "linux"))'.dependencies.tokio-tungstenite]
+version = "0.24"
+features = ["native-tls"]
+
+[target.'cfg(target_os = "linux")'.dependencies.reqwest]
+version = "0.12"
+default-features = false
+features = ["json", "stream", "multipart", "charset", "http2", "rustls-tls-native-roots"]
+
+[target.'cfg(target_os = "linux")'.dependencies.tokio-tungstenite]
+version = "0.24"
+default-features = false
+# connect/handshake 是 default features，关掉 default 后要显式加回，否则 connect_async 不存在。
+features = ["connect", "handshake", "rustls-tls-native-roots"]
+
+# Linux 平台集成（移植方案见 docs/LINUX.md）：
+# zbus：D-Bus 客户端，对接 fcitx5-sayit 插件暴露的 org.sayit.Fcitx5Bridge1 接口。
+# x11rb：X11 会话下的键盘钩子事件源（XInput2 原始事件 / XGrabKey / XTEST）、EWMH
+#   前台窗口读取与 XRandR 显示器坐标；allow-unsafe-code 供 XInput2 事件高效读取。
+# arboard：剪贴板读写与快照恢复；wayland-data-control 走 wl-data-control 协议，
+#   避免程序失焦后 Wayland 剪贴板内容被清。
+# ashpd：XDG 桌面门户客户端。Wayland 原生应用按键不经过 XWayland（X11 钩子不可达），
+#   全局快捷键走 org.freedesktop.portal.GlobalShortcuts（KDE Plasma 6 支持）。
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "4", default-features = false, features = ["tokio"] }
+x11rb = { version = "0.13", features = ["xinput", "randr", "xfixes", "xtest", "allow-unsafe-code"] }
+arboard = { version = "3", features = ["wayland-data-control"] }
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
+ashpd = { version = "0.9", default-features = false, features = ["tokio"] }
+# evdev：Wayland 原生应用按键不经过 XWayland，Portal 只覆盖「组合键触发」；
+# evdev 直读物理键盘事件（需用户加入 input 组），补齐单修饰键 PTT 与物理键态查询。
+# 无法消费事件（内核级只读监听），热键本身会照常透传给前台应用——取舍见文档。
+evdev = "0.12"
+
+# 挂 WebKitGTK 的 permission-request 处理器（麦克风自动放行、摄像头显式拒绝）。
+# 版本必须与 tauri 2.13 内部 wry 一致（tauri 2.13 要求 webkit2gtk ^3），否则
+# webkit2gtk-sys 的 `links = "web_kit2"` 会冲突（cargo 报 "conflicts with a previous
+# package which links to web_kit2"）。API 用到的 trait 在 2.x/3.x 同名。
+# gtk 直接依赖：需要在悬浮窗上调用 set_accept_focus / set_focus_on_map
+# （Wayland 下窗口 show 时会让 compositor 激活它，抢走目标应用的输入焦点，
+# 进而让 fcitx5 的输入上下文失效、上屏报 no_focused_ic）。版本与 tauri 2.13
+# 内部的 gtk 0.19 对齐。
+webkit2gtk = "3"
+gtk = "0.19"
 
 # Release 体积/性能优化。panic 保持 unwind：Tauri 与 catch_unwind 依赖它，
 # 换成 abort 会让引擎 panic 直接杀进程。

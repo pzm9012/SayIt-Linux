@@ -1,0 +1,14 @@
+# Fcitx5 Addon 注册元数据（fcitx5 在 addon 目录扫描 *.conf 加载插件）。
+# Category=Module：与 clipboard / notificationitem 等系统模块同一类别；
+# OnDemand=False：随 Fcitx5 常驻，保证 SayIt 任何时刻都能连上桥接。
+[Addon]
+Name=SayIt Bridge
+Type=SharedLibrary
+Library=libfcitx5sayit
+Category=Module
+Version=@PROJECT_VERSION@
+OnDemand=False
+
+[Addon/Dependencies]
+0=core:5.0.0
+1=dbus:5.0.0

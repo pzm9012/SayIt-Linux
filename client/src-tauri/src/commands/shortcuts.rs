@@ -5,6 +5,13 @@ use crate::storage::Storage;
 
 #[tauri::command]
 pub fn set_escape_action_mode(mode: String, token: u64) -> Result<(), String> {
+    // Linux：布防/解除 Esc 闸门的同时同步 fcitx5 桥的吞键状态。与录音/处理/结果卡
+    // 生命周期天然绑定（前端布防 ↔ Esc 该被接管），任何非 off 模式都要吞。
+    #[cfg(target_os = "linux")]
+    {
+        let armed = mode != "off";
+        crate::platform::linux::fcitx5::set_dictation_state(armed, armed);
+    }
     crate::keyboard::set_escape_action_mode(&mode, token)
 }
 

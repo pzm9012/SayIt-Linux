@@ -183,7 +183,11 @@ fn inject_to_clipboard(text: &str) -> Result<(), String> {
     {
         crate::inject::copy_to_clipboard(text)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::inject::copy_to_clipboard(text)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = text;
         Err("not implemented on this platform".to_string())

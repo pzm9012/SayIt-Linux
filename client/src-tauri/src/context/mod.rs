@@ -5,6 +5,10 @@
 #[cfg(target_os = "macos")]
 mod macos;
 
+/// Linux 前台上下文（X11 EWMH + XRandR；正文/密码框由 Phase 2 的 fcitx5 提供）。
+#[cfg(target_os = "linux")]
+mod linux;
+
 use serde::Serialize;
 use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
@@ -702,6 +706,7 @@ unsafe fn text_after_range(
         .map(|v| sanitize_uia_text(&v.to_string()))
 }
 
+#[cfg(windows)]
 fn sanitize_uia_text(value: &str) -> String {
     value
         .replace('\0', "")
@@ -709,6 +714,7 @@ fn sanitize_uia_text(value: &str) -> String {
         .replace('\r', "\n")
 }
 
+#[cfg(windows)]
 fn tail_chars(value: &str, limit: usize) -> String {
     let count = value.chars().count();
     value.chars().skip(count.saturating_sub(limit)).collect()
@@ -779,17 +785,38 @@ pub fn capture_foreground_monitor() -> Option<MonitorBounds> {
 }
 
 /// mac 暂未实现跟随指针，悬浮窗仍按前台窗口所在显示器放置。
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn capture_cursor_monitor() -> Option<MonitorBounds> {
     None
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Linux：委托 linux.rs（X11 EWMH）。
+#[cfg(target_os = "linux")]
 pub fn capture_context(reason: &str) -> AppContext {
     capture_context_with_text(reason, false)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn capture_context_with_text(reason: &str, include_text_context: bool) -> AppContext {
+    linux::capture_context_with_text(reason, include_text_context)
+}
+
+#[cfg(target_os = "linux")]
+pub fn capture_foreground_monitor() -> Option<MonitorBounds> {
+    linux::capture_foreground_monitor()
+}
+
+#[cfg(target_os = "linux")]
+pub fn capture_cursor_monitor() -> Option<MonitorBounds> {
+    linux::capture_cursor_monitor()
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn capture_context(reason: &str) -> AppContext {
+    capture_context_with_text(reason, false)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn capture_context_with_text(reason: &str, _include_text_context: bool) -> AppContext {
     AppContext {
         reason: reason.to_string(),
@@ -798,7 +825,7 @@ fn capture_context_with_text(reason: &str, _include_text_context: bool) -> AppCo
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn capture_foreground_monitor() -> Option<MonitorBounds> {
     None
 }
