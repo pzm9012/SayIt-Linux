@@ -1,4 +1,4 @@
-﻿// WebSocket service for communicating with SayIt backend
+// WebSocket service for communicating with SayIt backend
 
 import {
   addMsg,
@@ -58,6 +58,8 @@ export interface WSCallbacks {
 }
 
 let ws: WebSocket | null = null
+let pendingConnectPromise: Promise<void> | null = null
+let connectingUrl = ''
 let callbacks: WSCallbacks = {}
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let intentionalClose = false
@@ -175,6 +177,19 @@ export function connect(cbs: WSCallbacks): Promise<void> {
     return Promise.resolve()
   }
 
+  const wsUrl = getWSUrl()
+  // 正在握手中的同地址连接（< 8s）：复用等待，不要粗暴掐断重来——否则用户取消录音后
+  // 几秒内连按热键会把正在建立的连接反复打断，一直报「服务器未连接」。
+  if (
+    ws?.readyState === WebSocket.CONNECTING
+    && pendingConnectPromise
+    && connectingUrl === wsUrl
+    && connectStartMs > 0
+    && Date.now() - connectStartMs < 8000
+  ) {
+    return pendingConnectPromise
+  }
+
   if (ws) {
     // 上一条连接还在（可能仍在 CONNECTING，或刚 open 尚未标记就绪）。这里会主动关掉它再重连，
     // 这正是「连上几秒就被自己关掉、且没发 start」最可能的元凶——记录下来看看是谁触发的。
@@ -190,6 +205,8 @@ export function connect(cbs: WSCallbacks): Promise<void> {
       // ignore
     }
     ws = null
+    pendingConnectPromise = null
+    connectingUrl = ''
   }
 
   // 新连接一发起（按热键开录、改了服务器地址），排着的自动重连就多余了；不清掉的话
@@ -199,12 +216,12 @@ export function connect(cbs: WSCallbacks): Promise<void> {
     reconnectTimer = null
   }
 
-  return new Promise((resolve, reject) => {
+  connectingUrl = wsUrl
+  const promise = new Promise<void>((resolve, reject) => {
     intentionalClose = false
     serverSupportsTextContext = false
     let opened = false
     updateGlobalState('connecting')
-    const wsUrl = getWSUrl()
     connectStartMs = Date.now()
     addRuntimeEvent('info', 'websocket', 'Connecting', { url: wsUrl, caller: shortCallerStack() })
 
@@ -212,8 +229,16 @@ export function connect(cbs: WSCallbacks): Promise<void> {
     socket.binaryType = 'arraybuffer'
     ws = socket
 
+    const clearPending = () => {
+      if (pendingConnectPromise === promise) {
+        pendingConnectPromise = null
+        connectingUrl = ''
+      }
+    }
+
     const timeout = setTimeout(() => {
       if (socket.readyState !== WebSocket.OPEN) {
+        clearPending()
         try {
           socket.close()
         } catch {
@@ -227,6 +252,7 @@ export function connect(cbs: WSCallbacks): Promise<void> {
 
     socket.onopen = () => {
       clearTimeout(timeout)
+      clearPending()
       opened = true
       openedAtMs = Date.now()
       updateGlobalState('connected')
@@ -329,6 +355,7 @@ export function connect(cbs: WSCallbacks): Promise<void> {
 
     socket.onclose = (ev) => {
       clearTimeout(timeout)
+      clearPending()
       // 没 open 就关了（拒连、ALB 502、被 disconnect()/新的 connect() 替换）必须 reject：
       // 上面这行已经清掉了 10 秒超时，不在这里结束，等它的 await 就永远挂着 ——
       // 按热键开录时表现为麦克风开着、悬浮窗停在等待、不报错。超时那条路已 reject 过，再调无副作用。
@@ -371,6 +398,9 @@ export function connect(cbs: WSCallbacks): Promise<void> {
       openedAtMs = 0
     }
   })
+
+  pendingConnectPromise = promise
+  return promise
 }
 
 export function disconnect() {
@@ -381,6 +411,8 @@ export function disconnect() {
   })
   intentionalClose = true
   reconnectAttempts = 0
+  pendingConnectPromise = null
+  connectingUrl = ''
   stopHeartbeat()
   if (reconnectTimer) {
     clearTimeout(reconnectTimer)

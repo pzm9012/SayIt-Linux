@@ -3,6 +3,8 @@
 // fires despite addModule() succeeding.  We detect this and fall back to the
 // deprecated-but-reliable ScriptProcessorNode.
 
+import { Channel, invoke } from '@tauri-apps/api/core'
+import { IS_LINUX } from '@/lib/platform'
 import { addRuntimeEvent } from './debugLog'
 
 let audioCtx: AudioContext | null = null
@@ -17,6 +19,23 @@ let actualSampleRate = 16000
 let firstPCMFrameLogged = false
 let firstRmsLogged = false
 let usingFallback = false
+let nativeCaptureActive = false
+let nativeCaptureGen = 0
+
+interface NativeMicEndpoint {
+  deviceId: string
+  groupId: string
+  label: string
+  isDefault?: boolean
+}
+
+interface NativeCaptureStarted {
+  deviceId: string
+  groupId: string
+  label: string
+  devices: NativeMicEndpoint[]
+  backend: string
+}
 
 const TARGET_SAMPLE_RATE = 16000
 
@@ -28,6 +47,13 @@ export interface MicEndpoint {
   deviceId: string
   groupId: string
   label: string
+  /**
+   * 原生层（Linux pactl）标记的「系统默认源」。
+   *
+   * Chromium 会额外给一个 `deviceId=default` 的伪设备来表达这件事，Linux 原生列表
+   * 没有伪设备，只能靠这个字段让设置页显示「系统默认（某麦克风）」。
+   */
+  isDefault?: boolean
 }
 
 /**
@@ -250,7 +276,29 @@ registerProcessor('pcm-processor', PCMProcessor);
  * 那时候已经有一路采集在跑，再开一路是真实故障。失败一律退化成空快照，
  * 调用方会落到"只显示端点名"这条兜底，不影响采集。
  */
+async function listNativeMicrophones(): Promise<NativeMicEndpoint[]> {
+  try {
+    const raw = await invoke<unknown>('list_native_microphones')
+    if (!Array.isArray(raw)) return []
+    return raw
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map((item) => ({
+        deviceId: String(item.deviceId || ''),
+        groupId: String(item.groupId || ''),
+        label: String(item.label || ''),
+        isDefault: Boolean(item.isDefault),
+      }))
+      .filter((item) => item.deviceId.length > 0)
+  } catch {
+    return []
+  }
+}
+
 async function snapshotInputEndpoints(): Promise<MicEndpoint[]> {
+  // Linux 的录音路径已改走原生采集（platform/linux/capture.rs），不会调用到这里。
+  // 保留 guard 是为了防止将来有人把调用点挪回来时又碰 WebKit 媒体栈——那会重新
+  // 触发摄像头 portal 请求。
+  if (IS_LINUX) return []
   try {
     const list = await navigator.mediaDevices.enumerateDevices()
     return list
@@ -266,6 +314,25 @@ async function snapshotInputEndpoints(): Promise<MicEndpoint[]> {
 }
 
 export async function listMicrophones(): Promise<MediaDeviceInfo[]> {
+  // Linux 走 Rust 原生 pactl 源枚举，不碰 WebKitGTK 的 enumerateDevices / getUserMedia，
+  // 彻底避免 PipeWireCaptureDeviceManager 触发桌面摄像头权限弹窗。
+  if (IS_LINUX) {
+    const native = await listNativeMicrophones()
+    return native.map((d) => ({
+      deviceId: d.deviceId,
+      groupId: d.groupId,
+      kind: 'audioinput' as const,
+      label: d.label,
+      isDefault: d.isDefault,
+      toJSON: () => ({
+        deviceId: d.deviceId,
+        groupId: d.groupId,
+        kind: 'audioinput',
+        label: d.label,
+      }),
+    }))
+  }
+
   const audioInputs = (list: MediaDeviceInfo[]) => list.filter((d) => d.kind === 'audioinput')
 
   let devices = audioInputs(await navigator.mediaDevices.enumerateDevices())
@@ -338,6 +405,12 @@ async function teardownCapture() {
   if (mediaStream) {
     mediaStream.getTracks().forEach((track) => track.stop())
     mediaStream = null
+  }
+
+  if (nativeCaptureActive) {
+    nativeCaptureGen++
+    nativeCaptureActive = false
+    await invoke('stop_native_capture').catch(() => { })
   }
 
   if (audioCtx && audioCtx.state !== 'closed') {
@@ -654,6 +727,105 @@ export async function startCapture(
   firstRmsLogged = false
   actualSampleRate = TARGET_SAMPLE_RATE
   usingFallback = false
+
+  if (IS_LINUX) {
+    const gen = ++nativeCaptureGen
+    let totalNativeBytes = 0
+    let totalNativeFrames = 0
+    let nativeStartTime = 0
+
+    const onChunk = new Channel<ArrayBuffer>()
+    onChunk.onmessage = (rawBuffer) => {
+      if (gen !== nativeCaptureGen || !nativeCaptureActive) return
+      if (!(rawBuffer instanceof ArrayBuffer) || rawBuffer.byteLength < 2) return
+
+      const evenBytes = rawBuffer.byteLength & ~1
+      const pcmBuffer = evenBytes === rawBuffer.byteLength ? rawBuffer : rawBuffer.slice(0, evenBytes)
+      const pcmFrame = new Int16Array(pcmBuffer)
+      if (pcmFrame.length === 0) return
+
+      let sum = 0
+      let peak = 0
+      for (let i = 0; i < pcmFrame.length; i++) {
+        const sample = pcmFrame[i]
+        const abs = sample < 0 ? -sample : sample
+        if (abs > peak) peak = abs
+        const norm = sample / 32768
+        sum += norm * norm
+      }
+      const rms = Math.sqrt(sum / pcmFrame.length)
+
+      if (!firstRmsLogged) {
+        firstRmsLogged = true
+        addRuntimeEvent('info', 'audio', 'First RMS received', {
+          rms: Math.round(rms * 1000000) / 1000000,
+          sampleRate: TARGET_SAMPLE_RATE,
+        })
+      }
+      onVolumeChange?.(rms)
+
+      totalNativeBytes += pcmBuffer.byteLength
+      totalNativeFrames++
+      if (!firstPCMFrameLogged) {
+        firstPCMFrameLogged = true
+        nativeStartTime = performance.now()
+        addRuntimeEvent('info', 'audio', 'First PCM frame received', {
+          samples: pcmFrame.length,
+          peak,
+          byteLength: pcmBuffer.byteLength,
+          sampleRate: TARGET_SAMPLE_RATE,
+        })
+      }
+      if (totalNativeFrames % 2500 === 0) {
+        const elapsedSec = (performance.now() - nativeStartTime) / 1000
+        const pcmDurationSec = (totalNativeBytes / 2) / TARGET_SAMPLE_RATE
+        console.log('[audio-diag] native PCM total', {
+          frames: totalNativeFrames,
+          totalBytes: totalNativeBytes,
+          wallTimeSec: elapsedSec.toFixed(2),
+          pcmDurationSec: pcmDurationSec.toFixed(2),
+        })
+      }
+
+      onPCMFrame?.(pcmFrame)
+      onAudioData?.(pcmBuffer)
+    }
+
+    try {
+      nativeCaptureActive = true
+      const started = await invoke<NativeCaptureStarted>('start_native_capture', {
+        deviceId: deviceId || null,
+        onChunk,
+      })
+      const activeMicrophone: ActiveMicrophoneInfo = {
+        deviceId: String(started.deviceId || deviceId || ''),
+        groupId: String(started.groupId || ''),
+        label: String(started.label || ''),
+        devices: Array.isArray(started.devices)
+          ? started.devices.map((d) => ({
+            deviceId: String(d.deviceId || ''),
+            groupId: String(d.groupId || ''),
+            label: String(d.label || ''),
+          }))
+          : [],
+      }
+
+      addRuntimeEvent('info', 'audio', 'Microphone capture started', {
+        requestedDeviceId: deviceId || 'default',
+        trackLabel: activeMicrophone.label,
+        backend: started.backend || 'native',
+        sampleRate: TARGET_SAMPLE_RATE,
+      })
+      return activeMicrophone
+    } catch (error) {
+      await teardownCapture()
+      addRuntimeEvent('error', 'audio', 'Failed to start native microphone capture', {
+        requestedDeviceId: deviceId || 'default',
+        error: String(error),
+      })
+      throw error
+    }
+  }
 
   const constraints: MediaStreamConstraints = {
     audio: {

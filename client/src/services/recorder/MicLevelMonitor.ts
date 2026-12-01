@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
+import { IS_LINUX } from '@/lib/platform'
 import { addRuntimeEvent } from '../debugLog'
+import { listMicrophones } from '../audio'
 import type { OverlayService } from './OverlayService'
 import type { RecorderState } from './types'
 import {
@@ -231,7 +233,9 @@ export class MicLevelMonitor {
     }
 
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices()
+      const devices = IS_LINUX
+        ? await listMicrophones()
+        : await navigator.mediaDevices.enumerateDevices()
       if (probeSequence !== this.micMuteProbeSequence || !this.host.isRunCurrent(runId)) return
       const inputs = devices.filter((device) => device.kind === 'audioinput')
       const selected = inputs.find((device) => device.deviceId === this.host.getSelectedMicId())

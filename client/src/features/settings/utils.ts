@@ -60,7 +60,9 @@ export function buildMicOptions(
   const pseudoDefault = devices.find(
     (device) => device.deviceId.trim().toLowerCase() === SYSTEM_DEFAULT_PSEUDO_ID,
   )
-  const resolvedDefault = pseudoDefault ? matchRealEndpoint(pseudoDefault, devices) : null
+  // Linux 原生列表没有 Chromium 的伪设备，「系统默认」指向哪个源由 isDefault 标出。
+  const nativeDefault = devices.find((device) => device.isDefault) ?? null
+  const resolvedDefault = pseudoDefault ? matchRealEndpoint(pseudoDefault, devices) : nativeDefault
   const resolvedName = stripUsbIds(resolvedDefault?.label ?? '')
 
   const withTitle = (value: string, label: string): MicOption => ({ value, label, title: label })

@@ -147,3 +147,44 @@ pub fn delete_audio_file(file_path: String) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// 枚举原生麦克风列表（当前仅 Linux 使用，绕开 WebKitGTK `enumerateDevices` 触发摄像头弹窗）。
+#[tauri::command]
+pub fn list_native_microphones() -> serde_json::Value {
+    #[cfg(target_os = "linux")]
+    {
+        serde_json::to_value(crate::platform::linux::capture::list_microphones())
+            .unwrap_or_else(|_| serde_json::json!([]))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        serde_json::json!([])
+    }
+}
+
+/// 启动原生 16 kHz 单声道 s16le PCM 采集（当前仅 Linux 使用，绕开 WebKitGTK 隐藏窗口挂起 `getUserMedia`）。
+#[tauri::command]
+pub fn start_native_capture(
+    device_id: Option<String>,
+    on_chunk: tauri::ipc::Channel<tauri::ipc::Response>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let started = crate::platform::linux::capture::start(device_id.as_deref(), on_chunk)?;
+        serde_json::to_value(started).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (device_id, on_chunk);
+        Err("Native audio capture is only used on Linux".to_string())
+    }
+}
+
+/// 停止原生音频采集并回收采集进程。
+#[tauri::command]
+pub fn stop_native_capture() {
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::capture::stop();
+    }
+}

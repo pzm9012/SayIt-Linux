@@ -21,7 +21,8 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 | `platform/linux/fcitx5.rs` | D-Bus 客户端（上屏 / 预编辑 / 上下文） |
 | `platform/linux/clipboard.rs` | arboard 剪贴板（常驻实例 + 快照恢复） |
 | `platform/linux/audio.rs` | `wpctl` / `pactl` 静音恢复与采集端点 |
-| `platform/linux/webkit.rs` | WebKitGTK 麦克风放行、NVIDIA DMABUF 兜底 |
+| `platform/linux/capture.rs` | 麦克风采集：`parec` → `pw-record` 回退，16 kHz 单声道 s16le |
+| `platform/linux/webkit.rs` | 媒体权限放行（兜底）、NVIDIA DMABUF 兜底 |
 | `keyboard/linux.rs` | 键盘事件源，接入 `keyboard/mod.rs` 的共享状态机 |
 | `inject/linux.rs` | 上屏策略链 |
 | `context/linux.rs` | 前台上下文（EWMH + Fcitx5） |
@@ -301,11 +302,28 @@ maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的�
   本机未装。无 GPU 环境自动回落 CPU。
 - **NVIDIA 专有驱动**：启动早期检测到 `/proc/driver/nvidia/version` 时自动设置
   `WEBKIT_DISABLE_DMABUF_RENDERER=1`，避免黑窗。
+- **原生采集没有回声消除 / 降噪**：Linux 直接取 `parec` 的原始 16 kHz s16le，
+  没有 WebKit `getUserMedia` 的 `echoCancellation` / `noiseSuppression`。外放回采
+  由「录音期间静音系统输出」兜底（见 4.1）。
+- **录音中拔掉已选麦克风**：`parec` 会随设备消失而退出，本次录音随即结束；重新
+  开始录音会回落到系统默认源。
 
 ## 七、排障
 
-- **录音无声**：`wry` 的 WebKitGTK 后端不处理 `permission-request`，`getUserMedia`
-  默认被拒。`main.rs` 已挂处理器自动放行音频采集（摄像头显式拒绝）。
+- **录音无声**：Linux 的采集走 `platform/linux/capture.rs`（`parec`，失败回落
+  `pw-record`），**不再经过 WebKit 的 `getUserMedia`**。启动时会等第一块音频：
+  进程没起来、设备被占用、PipeWire 没运行都会直接报错并在日志里留下
+  `start native microphone capture` 失败记录，而不是静默录出 0 字节。
+  若日志显示 `requested device ... not found in pactl sources`，说明设置里存的是
+  旧版 WebKitGTK 的哈希 deviceId，重启应用后会自动归一成「系统默认」。
+- **摄像头权限弹窗（已消除）**：WebKitGTK 枚举采集设备时会把摄像头一并探测，经
+  xdg-desktop-portal 打开设备，KDE 曾因此弹一次授权。采集改到
+  `platform/linux/capture.rs` 之后，录音路径不再碰 WebKit 的媒体栈，
+  该弹窗**不会再出现**；`webkit.rs` 里的权限处理器只是兜底，仍显式拒绝视频。
+  如果仍看到弹窗，说明装的是旧包（`pacman -Q sayit` 确认版本）。
+- **清理历史授权**：旧版本可能留下记录，可用
+  `flatpak permission-show com.sayit.app` 查看、
+  `flatpak permission-remove devices camera com.sayit.app` 删除。
 - **上屏失败**：先看日志里 fcitx5 的上下文快照——`bridge unreachable` 是插件/进程
   问题，`no_focused_ic` 说明目标应用没接 fcitx5。
 - **fcitx5 重启后桥状态没恢复**：客户端订阅了 `org.sayit.Fcitx5Bridge` 的

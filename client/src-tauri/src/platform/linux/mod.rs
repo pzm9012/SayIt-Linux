@@ -15,6 +15,7 @@
 //! - [`notify`]：启动故障的用户提示（`notify-send` / `zenity` 回退）。
 
 pub mod audio;
+pub mod capture;
 pub mod clipboard;
 #[cfg(target_os = "linux")]
 pub mod evdev;

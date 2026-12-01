@@ -938,6 +938,9 @@ fn main() {
             commands::audio::read_audio_file_bytes,
             commands::audio::save_recording_to_downloads,
             commands::audio::read_audio_file,
+            commands::audio::list_native_microphones,
+            commands::audio::start_native_capture,
+            commands::audio::stop_native_capture,
             commands::audio::audio_file_exists,
             commands::audio::delete_audio_file,
             // Audio output mute (录音期间静音系统输出，防回采)
@@ -1083,6 +1086,7 @@ fn main() {
                 // 用户的输出设备会永久停在静音。
                 #[cfg(target_os = "linux")]
                 {
+                    platform::linux::capture::stop();
                     platform::linux::fcitx5::disarm_blocking();
                     let _ = commands::audio_mute::restore_system_output();
                 }

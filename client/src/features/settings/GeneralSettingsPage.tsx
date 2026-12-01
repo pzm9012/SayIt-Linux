@@ -6,11 +6,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Info } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Tooltip } from '@/components/ui/tooltip'
-import { listMicrophones, normalizeSelectedMicId } from '@/services/audio'
+import { listMicrophones, normalizeSelectedMicId, startCapture, stopCapture } from '@/services/audio'
 import { resolveMicPlan, type MicPlan } from '@/services/micRouting'
 import { refreshRecorderSettings } from '@/services/recorder'
 import { getPresetShortcuts, getSetting, setSetting } from '@/services/store'
-import { drawBars, resetWaveform } from '@/services/waveform'
+import { computeBarsFromPCM, createWaveformBarState, drawBars, resetWaveform } from '@/services/waveform'
 import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/ui/segmented'
 import AppSection from './AppSection'
@@ -24,7 +24,7 @@ import { voiceActionShortcutConflict } from '@/services/voiceActions/shortcutCon
 import { t, type LanguagePreference, type TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import { getLanguagePreference, switchLanguage } from '@/stores/language'
-import { IS_MAC } from '@/lib/platform'
+import { IS_LINUX, IS_MAC } from '@/lib/platform'
 import { MacPermissionsPanel } from '@/components/MacPermissionsPanel'
 
 /** 语言名一律用该语言自己的写法（English / 简体中文），不做翻译 —— 看不懂当前
@@ -132,6 +132,20 @@ export default function GeneralSettingsPage() {
     return () => { cancelled = true }
   }, [])
 
+  // 设备列表到位后校验存量的麦克风选择：Linux 的采集已换成原生 parec/pw-record，
+  // 匹配依据是 pactl 源名，而旧版本存的是 WebKitGTK 的哈希 deviceId（或早已拔掉的
+  // 设备名）。这种值会让录音每次静默回退到系统默认，下拉里只显示「不可用」——这里
+  // 归一成「跟随系统默认」并写回，避免"选了却没生效"。
+  // 只在 Linux 上做：Windows/macOS 的 id 是持久的，设备暂时拔掉时保留原值才能插回即用。
+  useEffect(() => {
+    if (!IS_LINUX || mics.length === 0 || !selectedMic) return
+    if (mics.some((device) => device.deviceId === selectedMic)) return
+    setSelectedMic('')
+    void setSetting('selectedMic', '')
+      .then(() => refreshRecorderSettings())
+      .catch(() => { })
+  }, [mics, selectedMic])
+
   // 设备列表到位后算一遍录音会用哪个麦克风：设置页的说明和「测试麦克风」都要跟录音走同一条判断
   useEffect(() => {
     if (mics.length === 0) return
@@ -190,6 +204,62 @@ export default function GeneralSettingsPage() {
     try {
       // 跟随系统默认、而默认是虚拟声卡时，测的应该是录音真正会用的那个麦克风
       const testDeviceId = selectedMic || (micPlan?.reason === 'virtual_avoided' ? micPlan.deviceId : '')
+      if (IS_LINUX) {
+        let peakRms = 0
+        let sawNonZeroSignal = false
+        const barState = createWaveformBarState()
+        const drawNativeBars = (pcm: Int16Array) => {
+          const canvas = canvasRef.current
+          if (!canvas) return
+          const ctx = canvas.getContext('2d')
+          if (!ctx) return
+          const heights = computeBarsFromPCM(pcm, barState, {
+            barCount: 24,
+            minHeight: 2,
+            maxHeight: canvas.height * 0.85,
+          })
+          ctx.clearRect(0, 0, canvas.width, canvas.height)
+          const barWidth = 3
+          const gap = 2
+          const totalWidth = heights.length * (barWidth + gap) - gap
+          const startX = (canvas.width - totalWidth) / 2
+          for (let i = 0; i < heights.length; i++) {
+            const barH = heights[i]
+            const x = startX + i * (barWidth + gap)
+            const y = (canvas.height - barH) / 2
+            ctx.fillStyle = `rgba(34, 197, 94, ${0.4 + (barH / canvas.height) * 0.6})`
+            ctx.beginPath()
+            ctx.roundRect(x, y, barWidth, barH, 1.5)
+            ctx.fill()
+          }
+        }
+
+        await startCapture(
+          testDeviceId || undefined,
+          () => { },
+          (rms) => {
+            if (rms > 0) sawNonZeroSignal = true
+            if (rms > peakRms) peakRms = rms
+          },
+          (pcm) => {
+            drawNativeBars(pcm)
+          },
+          false,
+        )
+
+        const volumeCheckId = setInterval(() => {
+          if (!sawNonZeroSignal) setVolumeLevel('silent')
+          else if (peakRms < 0.02) setVolumeLevel('low')
+          else setVolumeLevel('normal')
+        }, 500)
+
+        setTimeout(() => {
+          clearInterval(volumeCheckId)
+          void stopCapture().finally(() => setTesting(false))
+        }, 5000)
+        return
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: testDeviceId ? { deviceId: { exact: testDeviceId } } : true })
       const context = new AudioContext(); const source = context.createMediaStreamSource(stream)
       const analyser = context.createAnalyser(); analyser.fftSize = 256; analyser.smoothingTimeConstant = 0.7

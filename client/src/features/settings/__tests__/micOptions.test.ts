@@ -33,6 +33,18 @@ describe('麦克风下拉的选项', () => {
     expect(options[1].label).not.toContain('047f')
   })
 
+  it('Linux 原生列表没有伪设备时，用 isDefault 标出的那一项说明「系统默认」', () => {
+    // 原生采集（pactl 源名）不给 Chromium 的 default/communications 伪设备，
+    // 只能靠 isDefault 字段还原「系统默认指向谁」，否则标签退化成干巴巴的「系统默认」。
+    const native: MicEndpoint[] = [
+      { deviceId: 'alsa_input.a', groupId: 'alsa_input.a', label: '内置麦克风', isDefault: false },
+      { deviceId: 'alsa_input.b', groupId: 'alsa_input.b', label: 'USB 麦克风', isDefault: true },
+    ]
+    const options = buildMicOptions(native, '', labels)
+    expect(options.map((option) => option.value)).toEqual(['', 'alsa_input.a', 'alsa_input.b'])
+    expect(options[0].label).toBe('系统默认（USB 麦克风）')
+  })
+
   it('「系统默认」写明它当前指向哪个设备', () => {
     // 只写「系统默认」等于没说，用户看不出录音会走哪个麦克风。
     const options = buildMicOptions(snapshot, '', labels)
