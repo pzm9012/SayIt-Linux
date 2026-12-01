@@ -149,12 +149,20 @@ pub fn delete_audio_file(file_path: String) -> Result<(), String> {
 }
 
 /// 枚举原生麦克风列表（当前仅 Linux 使用，绕开 WebKitGTK `enumerateDevices` 触发摄像头弹窗）。
+///
+/// 这三个命令都必须是 `async` + `spawn_blocking`：Tauri 对非 async 命令默认用
+/// `ExecutionContext::Blocking`，命令体会在 IPC 回调里**同步跑（Linux 上就是 GTK
+/// 主线程）**。而这里要跑 `pactl` 子进程（最坏各 2s 超时），占主线程就是卡 UI。
 #[tauri::command]
-pub fn list_native_microphones() -> serde_json::Value {
+pub async fn list_native_microphones() -> serde_json::Value {
     #[cfg(target_os = "linux")]
     {
-        serde_json::to_value(crate::platform::linux::capture::list_microphones())
-            .unwrap_or_else(|_| serde_json::json!([]))
+        tauri::async_runtime::spawn_blocking(|| {
+            serde_json::to_value(crate::platform::linux::capture::list_microphones())
+                .unwrap_or_else(|_| serde_json::json!([]))
+        })
+        .await
+        .unwrap_or_else(|_| serde_json::json!([]))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -163,15 +171,21 @@ pub fn list_native_microphones() -> serde_json::Value {
 }
 
 /// 启动原生 16 kHz 单声道 s16le PCM 采集（当前仅 Linux 使用，绕开 WebKitGTK 隐藏窗口挂起 `getUserMedia`）。
+///
+/// 内部会等第一块音频（最长 1.2s），放主线程上就是最长 1.2s 的界面冻结。
 #[tauri::command]
-pub fn start_native_capture(
+pub async fn start_native_capture(
     device_id: Option<String>,
     on_chunk: tauri::ipc::Channel<tauri::ipc::Response>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "linux")]
     {
-        let started = crate::platform::linux::capture::start(device_id.as_deref(), on_chunk)?;
-        serde_json::to_value(started).map_err(|e| e.to_string())
+        tauri::async_runtime::spawn_blocking(move || {
+            let started = crate::platform::linux::capture::start(device_id.as_deref(), on_chunk)?;
+            serde_json::to_value(started).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| format!("native capture task failed: {e}"))?
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -181,10 +195,12 @@ pub fn start_native_capture(
 }
 
 /// 停止原生音频采集并回收采集进程。
+///
+/// 收尾要 kill 子进程、并最多等读线程 600ms，同样不能占用主线程。
 #[tauri::command]
-pub fn stop_native_capture() {
+pub async fn stop_native_capture() {
     #[cfg(target_os = "linux")]
     {
-        crate::platform::linux::capture::stop();
+        let _ = tauri::async_runtime::spawn_blocking(crate::platform::linux::capture::stop).await;
     }
 }

@@ -79,6 +79,33 @@ export default function GeneralSettingsPage() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const animRef = useRef<number>(0)
+  /** 试音的 500ms 采样与 5s 收尾定时器。存在 ref 里，卸载时由 effect 兜底清理。 */
+  const testTimersRef = useRef<{
+    interval: ReturnType<typeof setInterval> | null
+    timeout: ReturnType<typeof setTimeout> | null
+  }>({ interval: null, timeout: null })
+  /** 本次试音的收尾动作（停采集 / 关流）。5 秒到点与组件卸载走同一份逻辑。 */
+  const testTeardownRef = useRef<(() => void) | null>(null)
+  /** 卸载标记：await startCapture 期间就被卸载时，回来后不再挂定时器。 */
+  const unmountedRef = useRef(false)
+
+  // 试音是设置页里的 5 秒临时采集。切 tab / 关设置窗会卸载本组件，若不管它，
+  // 5 秒到点的 stopCapture() 会把用户刚用热键开始的正式录音静默掐断。
+  useEffect(() => () => {
+    unmountedRef.current = true
+    const timers = testTimersRef.current
+    if (timers.interval) {
+      clearInterval(timers.interval)
+      timers.interval = null
+    }
+    if (timers.timeout) {
+      clearTimeout(timers.timeout)
+      timers.timeout = null
+    }
+    const teardown = testTeardownRef.current
+    testTeardownRef.current = null
+    teardown?.()
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -199,6 +226,24 @@ export default function GeneralSettingsPage() {
     draw()
   }, [])
 
+  /**
+   * 注册试音的 5 秒收尾。定时器与 teardown 都存进 ref，卸载时由上面的 effect 清理，
+   * 保证「到点收尾」和「提前离开」走同一套动作。
+   */
+  const armTestTimers = (teardown: () => void) => {
+    testTeardownRef.current = teardown
+    testTimersRef.current.timeout = setTimeout(() => {
+      const timers = testTimersRef.current
+      if (timers.interval) {
+        clearInterval(timers.interval)
+        timers.interval = null
+      }
+      timers.timeout = null
+      testTeardownRef.current = null
+      teardown()
+    }, 5000)
+  }
+
   const testMic = async () => {
     if (testing) return; setTesting(true); setVolumeLevel('idle'); setMicError('')
     try {
@@ -247,16 +292,21 @@ export default function GeneralSettingsPage() {
           false,
         )
 
-        const volumeCheckId = setInterval(() => {
+        if (unmountedRef.current) {
+          // 启动过程中组件已被卸载：别再挂采集，直接收掉
+          void stopCapture().catch(() => { })
+          return
+        }
+
+        testTimersRef.current.interval = setInterval(() => {
           if (!sawNonZeroSignal) setVolumeLevel('silent')
           else if (peakRms < 0.02) setVolumeLevel('low')
           else setVolumeLevel('normal')
         }, 500)
 
-        setTimeout(() => {
-          clearInterval(volumeCheckId)
+        armTestTimers(() => {
           void stopCapture().finally(() => setTesting(false))
-        }, 5000)
+        })
         return
       }
 
@@ -269,7 +319,7 @@ export default function GeneralSettingsPage() {
       const dataArray = new Float32Array(analyser.frequencyBinCount)
       let peakRms = 0
       let sawNonZeroSignal = false
-      const volumeCheckId = setInterval(() => {
+      testTimersRef.current.interval = setInterval(() => {
         analyser.getFloatTimeDomainData(dataArray)
         let sum = 0
         for (let i = 0; i < dataArray.length; i++) {
@@ -285,11 +335,12 @@ export default function GeneralSettingsPage() {
         else setVolumeLevel('normal')
       }, 500)
 
-      setTimeout(() => {
-        clearInterval(volumeCheckId)
+      armTestTimers(() => {
         cancelAnimationFrame(animRef.current)
-        stream.getTracks().forEach((t) => t.stop()); context.close(); setTesting(false)
-      }, 5000)
+        stream.getTracks().forEach((t) => t.stop())
+        void context.close()
+        setTesting(false)
+      })
     } catch (err) {
       const msg = err instanceof DOMException && err.name === 'NotFoundError'
         ? t('mic.error.notFound')
