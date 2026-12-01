@@ -198,14 +198,71 @@ pub fn update_global_shortcuts(hf_setting: &str, ai_setting: &str) {
     }
 }
 
+/// 这个设置要不要交给 Portal。
+///
+/// - 组合键：**总是**交给 Portal。evdev 只处理单键，组合键只有 Portal 这一条路。
+/// - 单修饰键 / 鼠标键 / 无法识别的键：表达不成 GTK 加速器。
+///   - evdev 在场时由它独占，不能再让 Portal 抢同一按键（一次按下触发两次开关）；
+///   - evdev 不在场时仍然建 session：Portal 会请用户在 KDE 对话框里指定一个组合键，
+///     这是 Wayland 无 evdev、又用单键设置时唯一的可用路径。
+fn portal_takes_setting(setting: &str, evdev_active: bool) -> bool {
+    if setting.trim().is_empty() {
+        return false;
+    }
+    setting_to_gtk_accel(setting).is_some() || !evdev_active
+}
+
+/// 计划中的一条 Portal 快捷方式。
+///
+/// 单独建这个结构而不是直接产出 `NewShortcut`：ashpd 的类型字段全私有、没有
+/// 任何访问器，用它就没法给「哪些设置归 Portal」写单测。
+#[derive(Debug, PartialEq, Eq)]
+struct PortalShortcut {
+    id: &'static str,
+    description: &'static str,
+    /// `Some` = 组合键的首选触发键；`None` = 单键设置，留给用户在 KDE 对话框里绑定。
+    preferred_trigger: Option<String>,
+}
+
+impl PortalShortcut {
+    fn into_new_shortcut(self) -> NewShortcut {
+        let mut shortcut = NewShortcut::new(self.id, self.description);
+        if let Some(trigger) = self.preferred_trigger {
+            shortcut = shortcut.preferred_trigger(trigger.as_str());
+        }
+        shortcut
+    }
+}
+
+/// 按当前设置与 evdev 状态生成要注册的快捷方式计划。
+fn portal_shortcut_plan(
+    hf_setting: &str,
+    ai_setting: &str,
+    evdev_active: bool,
+) -> Vec<PortalShortcut> {
+    let mut plan = Vec::new();
+    for (setting, id, description) in [
+        (hf_setting, SHORTCUT_HANDS_FREE, "切换 SayIt 语音免提（开始/停止录音）"),
+        (ai_setting, SHORTCUT_AI_CLEANUP, "切换 SayIt AI 整理"),
+    ] {
+        if !portal_takes_setting(setting, evdev_active) {
+            continue;
+        }
+        plan.push(PortalShortcut {
+            id,
+            description,
+            preferred_trigger: setting_to_gtk_accel(setting),
+        });
+    }
+    plan
+}
+
 /// 一次 Portal session 的结束原因。
 enum PortalExit {
     /// 事件流结束（compositor 重启 session 等），应重绑。
     StreamEnded,
     /// 设置变了，应立刻按新设置重绑。
     SettingsChanged,
-    /// 没有可绑的组合键。
-    NoCombos,
 }
 
 fn spawn_portal_loop(
@@ -218,12 +275,13 @@ fn spawn_portal_loop(
             // borrow_and_update 清掉 dirty 位：否则下面的 rx.changed() 立刻返回，
             // 首轮就会多一次「设置变了」的重绑。
             let (hf, ai) = rx.borrow_and_update().clone();
-            let has_combo =
-                setting_to_gtk_accel(&hf).is_some() || setting_to_gtk_accel(&ai).is_some();
-            if !has_combo {
-                crate::commands::system::write_log_line(
-                    "[portal] no combo shortcuts configured; waiting for settings change",
-                );
+            // evdev 在场时单键归它，组合键仍归 Portal；两者都没有就什么都不做。
+            let evdev_active = crate::platform::linux::evdev::has_readable_keyboards();
+            let plan = portal_shortcut_plan(&hf, &ai, evdev_active);
+            if plan.is_empty() {
+                crate::commands::system::write_log_line(&format!(
+                    "[portal] nothing to bind (hf={hf:?} ai={ai:?} evdev={evdev_active}); waiting for settings change"
+                ));
                 if rx.changed().await.is_err() {
                     return;
                 }
@@ -233,7 +291,8 @@ fn spawn_portal_loop(
             // session 的创建/关闭都在 run_portal_session 内部完成：它自己监听设置变化，
             // 保证任何退出路径都会先 close()。以前用外层 select! 直接取消 Future，
             // session.close() 永远不执行，重绑后旧 session 一直挂在 portal 上。
-            let exit = match run_portal_session(&app, &hf, &ai, &mut rx).await {
+            let shortcuts = plan.into_iter().map(PortalShortcut::into_new_shortcut).collect();
+            let exit = match run_portal_session(&app, &hf, &ai, shortcuts, &mut rx).await {
                 Ok(exit) => {
                     failures = 0;
                     exit
@@ -253,7 +312,6 @@ fn spawn_portal_loop(
 
             match exit {
                 PortalExit::SettingsChanged => continue,
-                PortalExit::NoCombos => continue,
                 PortalExit::StreamEnded => {}
             }
 
@@ -280,28 +338,12 @@ async fn run_portal_session(
     app: &tauri::AppHandle,
     hf_setting: &str,
     ai_setting: &str,
+    shortcuts: Vec<NewShortcut>,
     rx: &mut tokio::sync::watch::Receiver<(String, String)>,
 ) -> Result<PortalExit, String> {
     use futures_util::StreamExt;
 
-    // 只有能表达成 GTK 加速器的组合才进 Portal：单个修饰键 / 鼠标键 / 无法识别的键
-    // 一律留给 evdev 或 X11 钩子（Portal 会把它们变成「请用户手动绑定」的对话框）。
-    let mut shortcuts = Vec::new();
-    if let Some(trigger) = setting_to_gtk_accel(hf_setting) {
-        shortcuts.push(
-            NewShortcut::new(SHORTCUT_HANDS_FREE, "切换 SayIt 语音免提（开始/停止录音）")
-                .preferred_trigger(trigger.as_str()),
-        );
-    }
-    if let Some(trigger) = setting_to_gtk_accel(ai_setting) {
-        shortcuts.push(
-            NewShortcut::new(SHORTCUT_AI_CLEANUP, "切换 SayIt AI 整理")
-                .preferred_trigger(trigger.as_str()),
-        );
-    }
-    if shortcuts.is_empty() {
-        return Ok(PortalExit::NoCombos);
-    }
+    debug_assert!(!shortcuts.is_empty(), "caller filters empty plans");
 
     let portal = GlobalShortcuts::new()
         .await
@@ -406,6 +448,48 @@ mod tests {
         ] {
             assert_eq!(setting_to_gtk_accel(setting).as_deref(), Some(expected), "{setting}");
         }
+    }
+
+    /// Portal 的接管范围：组合键永远归它；单键只在 evdev 不在场时兜底
+    /// （否则与 evdev 双触发；完全没有兜底时 Wayland + 无 evdev 的用户无路可走）。
+    #[test]
+    fn portal_ownership_follows_setting_shape_and_evdev() {
+        // 组合键：有没有 evdev 都归 Portal（evdev 只处理单键）
+        assert!(portal_takes_setting("Super+D", true));
+        assert!(portal_takes_setting("Super+D", false));
+        assert!(portal_takes_setting("Control+Shift+S", false));
+
+        // 单修饰键：evdev 在场时交给 evdev，不在场时 Portal 兜底
+        assert!(!portal_takes_setting("AltRight", true));
+        assert!(portal_takes_setting("AltRight", false));
+        assert!(portal_takes_setting("XButton1", false));
+
+        // 空设置永远不进 Portal
+        assert!(!portal_takes_setting("", true));
+        assert!(!portal_takes_setting("   ", false));
+    }
+
+    #[test]
+    fn shortcut_plan_covers_mixed_settings() {
+        // evdev 在场：只把 AI 组合键交给 Portal
+        let plan = portal_shortcut_plan("AltRight", "Super+J", true);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].id, SHORTCUT_AI_CLEANUP);
+        assert_eq!(plan[0].preferred_trigger.as_deref(), Some("<Super>j"));
+
+        // evdev 不在场：单键也进，但没有首选触发键（靠 KDE 对话框绑定）
+        let plan = portal_shortcut_plan("AltRight", "", false);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].id, SHORTCUT_HANDS_FREE);
+        assert_eq!(plan[0].preferred_trigger, None);
+
+        // 组合键进 Portal 时带上首选触发键
+        let plan = portal_shortcut_plan("Super+D", "", false);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].preferred_trigger.as_deref(), Some("<Super>d"));
+
+        // 两个都空：什么都不绑
+        assert!(portal_shortcut_plan("", "", false).is_empty());
     }
 
     #[test]

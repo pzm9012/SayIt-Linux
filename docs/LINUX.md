@@ -90,6 +90,9 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
   两次）。单修饰键表达不成加速器，仍由 evdev / X11 钩子处理。
   Portal 目前只覆盖**免提开关**与 **AI 整理开关**两项；语音翻译 / 随便问 / 预设
   切换仍走 X11 抓取，在 Wayland 原生窗口上不生效（见「已知限制」）。
+- 单键设置（如默认的右 Alt）表达不成 GTK 加速器：**evdev 在场时归 evdev**（避免
+  与 Portal 双触发），**evdev 不在场时仍会建 Portal session**，由用户在 KDE 对话框里
+  指定一个组合键——否则 Wayland 无 evdev 的用完全无路可走。
 - 改快捷键会重新绑定 Portal（关旧 session、按新设置重建），不需要重启应用。
 - 免提 / AI 开关存的是 **Tauri accelerator** 格式（`Super+D`、`Control+Up`、
   `Alt+Shift+3`），Portal 解析时同时兼容历史的 DOM `event.code` 格式
@@ -225,6 +228,15 @@ sudo dnf install ./client/src-tauri/target/release/bundle/rpm/SayIt-0.2.6-1.x86_
 - `bundle.license` 必须非空且是合法 SPDX（本仓库 `AGPL-3.0-only`），否则 RPM 的
   License 为空，Fedora 规范不允许。
 - 插件目录为 `/usr/lib64/fcitx5/`。
+
+#### 源码构建的坑：必须开 `custom-protocol`
+
+`PKGBUILD` 走的是裸 `cargo build --release`，必须显式带 `--features custom-protocol`。
+Tauri 靠这个 feature 区分 dev/prod（`tauri::is_dev()` 就是 `!cfg!(feature = ...)`）：
+缺了它，`generate_context!` 会按 dev 模式生成上下文，装到用户机器上 webview 会去连
+`http://localhost:1420`，窗口直接显示 `Could not connect to localhost: Connection
+refused`，快捷键也没反应（前端根本没加载）。`tauri build` / `cargo tauri build`
+会自动带上，手写 cargo 命令时不会。
 
 ### 5.4 AppImage
 

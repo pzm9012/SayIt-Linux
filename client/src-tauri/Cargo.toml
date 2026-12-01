@@ -7,6 +7,14 @@ edition = "2021"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# Tauri 用这个 feature 区分开发与生产（`tauri::is_dev() = !cfg!(feature = "custom-protocol")`）：
+# 关着时 webview 会去连 `build.devUrl`（localhost:1420），只嵌 assets 不生效。
+# `tauri build` / `cargo tauri build` 会自动带上；**裸 `cargo build --release`
+# 必须显式开启**，否则打出来的包装到用户机器上就是个「Connection refused」窗口
+# （PKGBUILD 的源码构建正是这条路径）。
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 # macos-private-api：macOS 上透明窗口（悬浮窗、更新通知）必须开；在 Windows 上不起作用。
 # 与 tauri.conf.json 的 app.macOSPrivateApi 必须同时开关（tauri-build 会对账）。

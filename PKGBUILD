@@ -14,7 +14,7 @@
 
 pkgname=sayit
 pkgver=0.2.6
-pkgrel=1
+pkgrel=2
 pkgdesc="SayIt - 随口说，出色写。语音输入，AI 润色"
 arch=('x86_64')
 url="https://github.com/pzm9012/SayIt-Linux"
@@ -57,8 +57,11 @@ build() {
   cd "$startdir/client"
   npm run build
 
+  # 必须显式开 `custom-protocol`：Tauri 用它区分 dev/prod，缺了它 webview 会去连
+  # build.devUrl（localhost:1420），装到用户机器上就是个「Connection refused」窗口。
+  # `tauri build` 会自动带上，裸 cargo 构建不会。
   # transcribe-cpp 首次会用 CMake 从源码编整棵 C++ 树（约 20 分钟），之后走缓存
-  (cd src-tauri && cargo build --release)
+  (cd src-tauri && cargo build --release --features custom-protocol)
 
   # fcitx5-sayit 桥接插件
   cmake -S "$startdir/addons/fcitx5-sayit" -B "$startdir/addons/fcitx5-sayit/build"
