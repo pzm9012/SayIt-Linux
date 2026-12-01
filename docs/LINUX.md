@@ -16,7 +16,8 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 | `platform/linux/x11.rs` | XInput2 事件源、passive grab、XTEST 合成按键、EWMH 前台窗口、XRandR 坐标 |
 | `platform/linux/keymap.rs` | X11 KeySym / evdev 键码 → 统一 Windows VK |
 | `platform/linux/wayland.rs` | Portal GlobalShortcuts |
-| `platform/linux/evdev.rs` | 物理键盘只读监听（Wayland 可选后端） |
+| `platform/linux/evdev.rs` | 物理键盘/鼠标只读监听（Wayland 可选后端） |
+| `platform/linux/notify.rs` | 启动故障提示（`notify-send` / `zenity` 回退） |
 | `platform/linux/fcitx5.rs` | D-Bus 客户端（上屏 / 预编辑 / 上下文） |
 | `platform/linux/clipboard.rs` | arboard 剪贴板（常驻实例 + 快照恢复） |
 | `platform/linux/audio.rs` | `wpctl` / `pactl` 静音恢复与采集端点 |
@@ -45,9 +46,9 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 | `Ping` | `() -> (bs)` | 健康检查，返回 `(available, fcitx5 版本)` |
 | `CommitText` | `(s) -> (bs)` | 无聚焦输入上下文时返回 `(false, "no_focused_ic")` |
 | `UpdatePreedit` | `(sb) -> (b)` | 流式预编辑；`active=false` 清除 |
-| `ReplaceSurrounding` | `(ius) -> (bs)` | 应用不支持 surrounding text 时返回 `(false, "unsupported")` |
-| `GetContext` | `() -> (bsbbsss)` | `hasFocus, program, isPassword, hasSurrounding, before, selected, after` |
-| `SetDictationState` | `(bb)` | 录音状态与是否吞 Esc |
+| `ReplaceSurrounding` | `(ius) -> (bs)` | 应用不支持 surrounding text 时返回 `(false, "unsupported")`；敏感框返回 `(false, "sensitive")`。**Rust 侧目前尚未调用** |
+| `GetContext` | `() -> (bsbbsssb)` | `hasFocus, program, isPassword, hasSurrounding, before, selected, after, selectionTruncated` |
+| `SetDictationState` | `(bbs)` | 录音状态、是否吞 Esc、调用方唯一总线名（崩溃即解防） |
 | `SetStatus` | `(s)` | 在候选栏显示状态，空串清除 |
 
 **信号（Rust 订阅）**
@@ -55,16 +56,24 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 | 信号 | 签名 | 触发 |
 |---|---|---|
 | `HotkeyTriggered` | `(s)` | 录音期拦截到按键，如 `"escape_cancel"` |
-| `FocusChanged` | `(sb)` | 输入上下文聚焦变化 |
+| `FocusChanged` | `(sb)` | 输入上下文聚焦变化；第二个参数是 `isPassword`（密码或 Sensitive 框），**目前 Rust 侧未订阅** |
 
 **实现约束**
 
 - `surroundingText()` 的 `cursor()` / `anchor()` 是 **Unicode 码点**偏移，切片前必须
   经 `charToByteOffset` 换算，禁止直接按字节下标 `substr`。
-- 密码框（`CapabilityFlag::Password`）下 `GetContext` 的文本字段一律返回空串——
-  正文不得发往云端 AI。
-- 录音期吞 `Esc` 带 TTL 自愈：SayIt 崩溃后没人调 `SetDictationState(false)`，
-  超时自动解除拦截，避免 Esc 被永久吞掉。
+- 敏感框（`CapabilityFlag::Password` **或** `Sensitive`）下 `GetContext` 的文本字段
+  一律返回空串——正文不得发往云端 AI；`ReplaceSurrounding` 同样直接拒绝。
+- 选区超过 6000 码点时不返回 `selectedText`，改为 `selectionTruncated=true`
+  （对齐 Windows 的 `SELECTED_TEXT_LIMIT`）。
+- **客户端兼容旧插件**：`GetContext` / `SetDictationState` 的新签名返回签名不匹配时，
+  自动回退到旧的 `(bsbbsss)` / `(bb)`，并在本次运行内记住降级。AppImage 用户的插件
+  是手动装的，这样升级应用不会连带丢掉 Esc 吞键与上下文。
+- 录音期吞 `Esc` 是成对吞（press + release）；`SetDictationState` 会记住调用方的
+  唯一总线名，SayIt 崩溃/被 kill 时名字消失即刻解防。
+- 3 分钟 TTL 只是「状态推送也停了」的兜底：录音/处理期间前端每秒的 `SetStatus`
+  会顺带续期，结果卡每 8 秒的 `setEscapeActionMode` 也会续期。免提录音上限 5 分钟，
+  所以**必须**有续期路径，否则第 3 分钟起 Esc 会静默失灵。
 
 ## 三、键盘与快捷键
 
@@ -73,19 +82,52 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 | 会话 | 事件源 | 能力 |
 |---|---|---|
 | **X11** | XInput2 raw 事件 + passive grab | 完整对等：长按 PTT、单修饰键、鼠标侧键、Esc 吞键 |
-| **Wayland + evdev 可读** | evdev 只读监听（Portal 跳过注册） | 覆盖全部应用；事件**不可消费** |
-| **Wayland 无 evdev** | XWayland 的 X11 钩子（不设 grab）+ Portal | 免提 / AI 开关可用；Wayland 原生应用无长按 PTT |
+| **Wayland + evdev 可读** | evdev 只读监听（单键/鼠标键）+ Portal（组合键） | 覆盖全部应用；evdev 事件**不可消费** |
+| **Wayland 无 evdev** | XWayland 的 X11 钩子（不设 grab）+ Portal | 单键与组合键都由 Portal 绑定；Wayland 原生应用无长按 PTT |
+
+- **Wayland 下组合键一律走 Portal**：`global_shortcut` 插件在 Linux 用 X11 抓取，
+  Wayland 原生窗口聚焦时收不到，还会和 Portal 抢同一组合（XWayland 下按一次触发
+  两次）。单修饰键表达不成加速器，仍由 evdev / X11 钩子处理。
+  Portal 目前只覆盖**免提开关**与 **AI 整理开关**两项；语音翻译 / 随便问 / 预设
+  切换仍走 X11 抓取，在 Wayland 原生窗口上不生效（见「已知限制」）。
+- 改快捷键会重新绑定 Portal（关旧 session、按新设置重建），不需要重启应用。
+- 免提 / AI 开关存的是 **Tauri accelerator** 格式（`Super+D`、`Control+Up`、
+  `Alt+Shift+3`），Portal 解析时同时兼容历史的 DOM `event.code` 格式
+  （`ControlLeft+KeyD`）。**两种都要认**：只留一种时，Wayland 下 global_shortcut
+  被跳过、evdev 只认单键、Portal 解析失败，组合键会三边全丢。
 
 要点：
 
 - X11 的 grab 分异步（专属热键，命中即吞）与同步（Esc / 卡片 Ctrl+C，逐事件决定
   吞或回放）。已抓取的键由设备事件驱动状态机，raw 通道只做记账与兜底——两条通道
   同时处理会让一次按键跑两遍。
+- **锁定键位从键位表实测**：passive grab 为 CapsLock/NumLock 各枚举 4 个修饰变体，
+  「raw 让位给设备事件」的判定也忽略这两个位——它们的位置由服务器的 xkb 决定
+  （常见 Lock / Mod2，个别布局把 NumLock 绑到 Mod1 或 Mod5），`X11Keymap::load`
+  从 modmap 实测，探测不到才退回协议约定位。硬编码 Mod2 时，开 NumLock 后服务器
+  修饰状态带的是真实位，变体一个都命不中，热键整体失灵。
 - **修饰键永远放行**：X11 的修饰状态由服务端维护，吞掉只会错乱。
 - **Wayland 会话不设 passive grab**：KWin 会把 X11 grab 当成输入独占，在 grab 生效
   期间抑制 Wayland 客户端的键盘焦点，导致 fcitx5 拿不到输入上下文。
 - **evdev 需读权限**：`sudo usermod -aG input $USER` 后重新登录即自动启用。只读监听，
   绝不 `EVIOCGRAB`（合成器也要读同一设备），因此热键会照常透传给前台应用。
+  设备列表每 2 秒重扫一次，插拔键盘/鼠标不需要重启应用（拔出时会把该设备留下的
+  按下位清掉，避免「修饰键一直按着」的假状态）。
+- **切换键盘布局**（`setxkbmap` / 桌面快捷键）会触发 `MappingNotify`：重建键位表、
+  按新表重放抓取，不需要重启应用。重放顺序是先按旧表解抓再换表，否则旧 keycode
+  会永远留在 X Server 上。
+
+### 3.1 单实例与命令行参数
+
+第二个实例会把参数交给已在运行的实例后退出。可用的参数：
+
+| 参数 | 作用 |
+|---|---|
+| `--minimized` | 登录自启：已在运行时保持隐藏，不把主窗拉出来 |
+| `--open-about` | 打开「关于」（应用内更新重启后用它把新版本摆到用户面前） |
+| `--toggle-hands-free` | 切换免提录音（托盘菜单/桌面环境绑的快捷键可用它） |
+| `--toggle-ai-cleanup` | 切换 AI 整理开关 |
+| `--cancel` | 取消当前录音/转写（等同录音期按 Esc） |
 
 ## 四、上屏策略链
 
@@ -93,7 +135,9 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 
 1. **Fcitx5 `CommitText`**（X11 与 Wayland 通用）。绕开 IME 状态，无乱码、无吞字。
 2. **剪贴板 + XTEST 粘贴**（仅 X11）：写剪贴板 → 合成 `Ctrl+V`（终端发
-   `Ctrl+Shift+V`）→ 500 ms 后若剪贴板仍是注入内容则还原快照。
+   `Ctrl+Shift+V`）→ 500 ms 后若剪贴板仍是注入内容则还原快照。快照含**文本或图片**
+   （≤64 MiB），且只在合成按键真的发出后才排还原——合成失败时文本留在剪贴板，
+   用户还能手动粘贴。
 3. **仅剪贴板**：Wayland 原生窗口或无 X11 焦点时，文本留在剪贴板并弹「已复制」结果卡。
 
 插入前会校验前台程序是否仍是录音开始时那个，用户切走了就不硬插。
@@ -102,20 +146,41 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 进程白名单两路信号，多数程序都拿不到；`Ctrl+V` 打错地方只会「嘟」一声，误判成
 不可编辑却会让每次口述都退回手动粘贴。
 
+### 4.1 录音期间的系统静音
+
+录音开始前静音默认输出、结束后恢复，不影响的场景要能一眼看懂：
+
+- 状态读取一律带 `LC_ALL=C`。`wpctl` / `pactl` 的输出是本地化的（中文是「静音：是」），
+  按 `contains("yes")` 解析会在非英文环境**恒判未静音**，录完把用户本来静音的扬声器
+  强行开声。
+- 记下当时的默认 sink 名、按名字恢复：录音期间用户切了默认输出，按
+  `@DEFAULT_AUDIO_SINK@` 恢复会静错设备。
+- 原本就是静音的：全程不动它，结束时也不会再发一次 `set-mute`。
+- 恢复与静音交错时以代数判定，先完成的恢复不会被后到的静音覆盖（否则扬声器会
+  永久停在静音）。
+- `wpctl` / `pactl` 子进程 2 秒超时：PipeWire 半死时不能把录音起停路径拖住。
+
 ## 五、构建与打包
 
 | 形态 | 命令 | 前置依赖 | fcitx5 桥接插件 |
 |---|---|---|---|
-| **Arch 包** | `scripts/linux/package.sh arch` | rust / nodejs / npm / cmake | ✅ `/usr/lib/fcitx5` |
+| **Arch 包** | `scripts/linux/package.sh arch` | rust / nodejs / npm / cmake / pkgconf / **fcitx5**（头文件） | ✅ `/usr/lib/fcitx5` |
 | **deb** | `scripts/linux/package.sh deb` | `dpkg-deb`（Arch：`sudo pacman -S dpkg`） | ✅ 系统目录 |
 | **rpm** | `scripts/linux/package.sh rpm` | 无（纯 Rust 生成，**不需要 rpmbuild**） | ✅ 系统目录 |
 | **AUR 材料** | `scripts/linux/package.sh pacman` | tauri-cli ≥ 2.13 | ✅ 系统目录 |
 | **AppImage** | `scripts/linux/package.sh appimage` | 无（脚本预置工具链） | ❌ 需手动装插件 |
 
-一键全出：`scripts/linux/package.sh all`。源码编译版：`makepkg -f` 或
-`scripts/linux/package.sh arch-src`。
+一键全出：`scripts/linux/package.sh all`（四种 bundle 一次 cargo 构建）。源码编译版：
+`makepkg -f` 或 `scripts/linux/package.sh arch-src`（需要 `makepkg` 与仓库根 `PKGBUILD`）。
 
-`say-it-bin` 带 `provides=say-it` / `conflicts=say-it`，与源码包互斥，可共存于 AUR。
+**插件必须先构建**：`scripts/linux/package.sh` 会自动跑
+`cmake -S addons/fcitx5-sayit -B addons/fcitx5-sayit/build`；直接 `npm run tauri build`
+时不会，需要在 `tauri.linux.conf.json` 的 `files` 复制之前先手动构建，否则报
+`Failed to copy custom files`。fcitx5 开发包名：Arch `fcitx5`、Debian/Ubuntu
+`libfcitx5core-dev`、Fedora/openSUSE `fcitx5-devel`。
+
+仓库根 `PKGBUILD`（`pkgname=sayit`）声明 `provides/conflicts=('say-it-bin')`，与 AUR 的
+`say-it-bin` 二进制包互斥——两者都装 `/usr/lib/sayit` 与 `/usr/bin/sayit`。
 
 ### 5.1 Arch
 
@@ -137,7 +202,7 @@ sudo pacman -U ./sayit-0.2.6-1-x86_64.pkg.tar.zst
 
 ```bash
 scripts/linux/package.sh deb
-sudo dpkg -i SayIt_0.2.6_amd64.deb
+sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.6_amd64.deb
 ```
 
 - `deb.files` 的语义容易写反：**key = 包内目标路径，value = 磁盘源路径**，源路径相对
@@ -150,15 +215,15 @@ sudo dpkg -i SayIt_0.2.6_amd64.deb
 
 ```bash
 scripts/linux/package.sh rpm
-sudo dnf install ./SayIt-0.2.6-1.x86_64.rpm
+sudo dnf install ./client/src-tauri/target/release/bundle/rpm/SayIt-0.2.6-1.x86_64.rpm
 ```
 
 - 不需要 `rpmbuild` / `rpm-tools`。
 - **依赖故意不手写**：rpm crate 从二进制读出 `libwebkit2gtk-4.1.so.0()(64bit)` 等
   soname 自动写入 Requires；手写 Fedora 包名（如 `webkit2gtk4.1`）在 openSUSE
   （`libwebkit2gtk-4_1-0`）上反而装不上。
-- `bundle.license` 必须非空（本仓库 `AGPL-3.0`），否则 RPM 的 License 为空，
-  Fedora 规范不允许。
+- `bundle.license` 必须非空且是合法 SPDX（本仓库 `AGPL-3.0-only`），否则 RPM 的
+  License 为空，Fedora 规范不允许。
 - 插件目录为 `/usr/lib64/fcitx5/`。
 
 ### 5.4 AppImage
@@ -196,8 +261,10 @@ deb / Arch 包。未装插件时应用照常运行，仅 fcitx5 深度集成（W
 - **GStreamer 插件**：tauri 2.13 起 deb/rpm/pacman 都会 ship
   `libgsttauriasset.so`（WebView 里 `asset://` 音视频所需），打包时从 GitHub 下载；
   脚本按固定 SHA-256 预置到 `<cache>/tauri/gstreamer-1.0/x86_64/`。
-- `depends` 不要手写：tauri 会自动加 `webkit2gtk-4.1 / gtk3 /
-  libayatana-appindicator`，重复列会产生重复项。
+- **tauri 生成的 PKGBUILD**（`bundle/pacman/`，AUR 的 `say-it-bin`）不要手写
+  `depends`：tauri 会自动加 `webkit2gtk-4.1 / gtk3 / libayatana-appindicator`，
+  重复列会产生重复项。仓库根的源码 `PKGBUILD` 是手写的，反而必须把这几项和
+  `fcitx5`（仅构建期）列全。
 
 ### 5.6 安装脚本
 
@@ -207,10 +274,12 @@ maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的�
 
 ## 六、已知限制
 
-- **Wayland 无 evdev 时没有长按 PTT**：Portal 只注册免提与 AI 开关，单修饰键无法
-  表达为加速器。这类用户可用免提切换，或加入 `input` 组启用 evdev。
+- **Wayland 无 evdev 时没有长按 PTT**：Portal 只注册免提与 AI 开关，且只接受
+  组合键（单修饰键表达不成加速器）。这类用户可用免提切换，或加入 `input` 组启用 evdev。
 - **evdev 无法消费事件**：热键会透传给前台应用；XWayland 应用在录音期按 Esc 会同时
   到达 SayIt 与目标应用（Wayland 原生应用由 fcitx5 桥吞掉）。
+- **Portal 只接管免提 / AI 开关**：语音翻译、随便问与各润色模式的切换快捷键仍走
+  X11 抓取，Wayland 原生窗口聚焦时不生效（XWayland 窗口正常）。
 - **Wayland 录音期不显示悬浮窗**：任何 toplevel 窗口 show 时都会被合成器激活、抢走
   目标应用焦点，导致 fcitx5 上屏报 `no_focused_ic`。瞬态状态改由候选栏显示，结果卡
   才显示窗口。
@@ -227,6 +296,10 @@ maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的�
   默认被拒。`main.rs` 已挂处理器自动放行音频采集（摄像头显式拒绝）。
 - **上屏失败**：先看日志里 fcitx5 的上下文快照——`bridge unreachable` 是插件/进程
   问题，`no_focused_ic` 说明目标应用没接 fcitx5。
+- **fcitx5 重启后桥状态没恢复**：客户端订阅了 `org.sayit.Fcitx5Bridge` 的
+  `NameOwnerChanged`，桥消失时立刻把 `fcitx5Bridge` 置 false（Wayland 悬浮窗随之
+  恢复显示），插件重新拉起后自动重连。日志里 `[fcitx5] bridge disappeared/appeared`
+  可以确认这条链路是否走通。
 - **快捷键无反应**：`get_platform_permissions()` 的 `hotkeyActive` 反映钩子线程真实
-  状态；`sessionType` / `desktopEnvironment` / `fcitx5Bridge` 一并输出，便于判断走了
+  状态（X 断线重连期间、evdev 未就绪时为 false）；`sessionType` / `desktopEnvironment` / `fcitx5Bridge` 一并输出，便于判断走了
   哪条事件源。
