@@ -34,8 +34,8 @@ export const DEFAULTS: Record<string, unknown> = {
   // ⚠️ 改这里要同步 Rust：src-tauri/src/defaults.rs 和 storage/mod.rs 的种子。
   // defaults.rs 里有读本文件的对账测试，漏改 cargo test 会红。
   // 对账测试按「key: '值',」逐行解析，这几行保持单行字面量。
-  // 2026-11 起「按住说话」下线：恒为空串（= 不监听），Rust 也不再读存量值、启动时把它清空。
-  // 别再给它默认键 —— 界面上已经没有地方改它了。
+  // 默认空串（= 不监听），用户在设置里设了才开启。0.2.6 下线时已把所有人的存量值清空，
+  // 加回来后再默认占用右 Ctrl，等于升级后多出一个用户没设过的全局热键。
   shortcutPTT: '',
   shortcutHandsFree: 'AltRight', // 免提模式。默认右 Alt 单键。也支持组合键格式如 'Control+Shift+S'
   // AI 整理总开关。留空 = 不注册，避免升级时意外占用用户已有的全局组合键。
@@ -107,6 +107,9 @@ export const DEFAULTS: Record<string, unknown> = {
   'cloudAsr.doubao.console': 'new', // 'new' = 只要 API Key | 'legacy' = App ID + Access Token
   'cloudAsr.doubao.consoleKey': '', // 新版控制台的 API Key
   'cloudAsr.omniSystemPrompt': '', // 千问 Omni 模式的 system prompt
+  // 云端识别语种（issue #102）。'auto' 或 lib/asrModels.ts 的 CLOUD_ASR_LANGUAGE_CODES 之一；
+  // 只对 supportsCloudAsrLanguage 为真的服务生效，其余照常自动识别。不跟着服务卡走：换一家服务不用重选。
+  'cloudAsr.language': 'auto',
   // 服务列表：一张卡 = 一份完整配置（供应商 + 该平台凭据），同一家可存多份
   'cloudAsr.profiles': [],
   'cloudAsr.activeProfileId': '',

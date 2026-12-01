@@ -190,7 +190,7 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 
 ```bash
 makepkg -f
-sudo pacman -U ./sayit-0.2.6-1-x86_64.pkg.tar.zst
+sudo pacman -U ./sayit-0.2.7-1-x86_64.pkg.tar.zst
 ```
 
 - pacman 7.1 的 makepkg **只认 `install=` 指向的脚本文件**（拷为 `.INSTALL`），
@@ -208,7 +208,7 @@ sudo pacman -U ./sayit-0.2.6-1-x86_64.pkg.tar.zst
 
 ```bash
 scripts/linux/package.sh deb
-sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.6_amd64.deb
+sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.7_amd64.deb
 ```
 
 - `deb.files` 的语义容易写反：**key = 包内目标路径，value = 磁盘源路径**，源路径相对
@@ -221,7 +221,7 @@ sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.6_amd64.deb
 
 ```bash
 scripts/linux/package.sh rpm
-sudo dnf install ./client/src-tauri/target/release/bundle/rpm/SayIt-0.2.6-1.x86_64.rpm
+sudo dnf install ./client/src-tauri/target/release/bundle/rpm/SayIt-0.2.7-1.x86_64.rpm
 ```
 
 - 不需要 `rpmbuild` / `rpm-tools`。
