@@ -14,7 +14,7 @@
 
 pkgname=sayit
 pkgver=0.2.6
-pkgrel=5
+pkgrel=6
 pkgdesc="SayIt - 随口说，出色写。语音输入，AI 润色"
 arch=('x86_64')
 url="https://github.com/pzm9012/SayIt-Linux"
@@ -28,13 +28,16 @@ options=('!lto' '!debug')
 # 同一套 /usr/lib/sayit + /usr/bin/sayit，同时装会直接文件冲突。
 provides=('say-it-bin')
 conflicts=('say-it-bin')
-depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'hicolor-icon-theme')
+# libpulse 提供 parec/pactl（采集与端点枚举的实际执行者），必须声明：
+# 它常被桌面环境顺带装进来，但干净 chroot 里不能靠这个。
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'hicolor-icon-theme' 'libpulse')
 # fcitx5 **必须**是构建依赖：build() 无条件编 addons/fcitx5-sayit，需要 fcitx5 的
 # 头文件和 CMake 配置。只写在 optdepends 里，干净 chroot 里 makepkg 会直接失败。
 makedepends=('rust' 'nodejs' 'npm' 'cmake' 'pkgconf' 'fcitx5')
 optdepends=(
   'fcitx5: Wayland 原生上屏 / 流式预编辑（fcitx5-sayit 桥接插件随包安装）'
   'xdg-desktop-portal-kde: Wayland 全局快捷键（Portal GlobalShortcuts）'
+  'pipewire-audio: 提供 pw-record，parec 不可用时作为采集回退'
 )
 install=sayit.install
 source=()

@@ -153,45 +153,47 @@ pub fn delete_audio_file(file_path: String) -> Result<(), String> {
 /// 这三个命令都必须是 `async` + `spawn_blocking`：Tauri 对非 async 命令默认用
 /// `ExecutionContext::Blocking`，命令体会在 IPC 回调里**同步跑（Linux 上就是 GTK
 /// 主线程）**。而这里要跑 `pactl` 子进程（最坏各 2s 超时），占主线程就是卡 UI。
+// 返回类型直接是 capture 里的 DTO，省掉一层 serde_json::Value 中转；但那个模块只在
+// Linux 编译，所以非 Linux 用另一份签名（同一命令名，只有一个分支参与编译）。
+#[cfg(target_os = "linux")]
 #[tauri::command]
-pub async fn list_native_microphones() -> serde_json::Value {
-    #[cfg(target_os = "linux")]
-    {
-        tauri::async_runtime::spawn_blocking(|| {
-            serde_json::to_value(crate::platform::linux::capture::list_microphones())
-                .unwrap_or_else(|_| serde_json::json!([]))
-        })
+pub async fn list_native_microphones() -> Vec<crate::platform::linux::capture::NativeMicEndpoint> {
+    tauri::async_runtime::spawn_blocking(crate::platform::linux::capture::list_microphones)
         .await
-        .unwrap_or_else(|_| serde_json::json!([]))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        serde_json::json!([])
-    }
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn list_native_microphones() -> Vec<serde_json::Value> {
+    Vec::new()
 }
 
 /// 启动原生 16 kHz 单声道 s16le PCM 采集（当前仅 Linux 使用，绕开 WebKitGTK 隐藏窗口挂起 `getUserMedia`）。
 ///
 /// 内部会等第一块音频（最长 1.2s），放主线程上就是最长 1.2s 的界面冻结。
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn start_native_capture(
+    app: tauri::AppHandle,
     device_id: Option<String>,
     on_chunk: tauri::ipc::Channel<tauri::ipc::Response>,
+) -> Result<crate::platform::linux::capture::NativeCaptureStarted, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::platform::linux::capture::start(device_id.as_deref(), on_chunk, app)
+    })
+    .await
+    .map_err(|e| format!("native capture task failed: {e}"))?
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub async fn start_native_capture(
+    _app: tauri::AppHandle,
+    _device_id: Option<String>,
+    _on_chunk: tauri::ipc::Channel<tauri::ipc::Response>,
 ) -> Result<serde_json::Value, String> {
-    #[cfg(target_os = "linux")]
-    {
-        tauri::async_runtime::spawn_blocking(move || {
-            let started = crate::platform::linux::capture::start(device_id.as_deref(), on_chunk)?;
-            serde_json::to_value(started).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| format!("native capture task failed: {e}"))?
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (device_id, on_chunk);
-        Err("Native audio capture is only used on Linux".to_string())
-    }
+    Err("Native audio capture is only used on Linux".to_string())
 }
 
 /// 停止原生音频采集并回收采集进程。

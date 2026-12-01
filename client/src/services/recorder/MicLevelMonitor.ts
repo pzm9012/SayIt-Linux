@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
-import { IS_LINUX } from '@/lib/platform'
 import { addRuntimeEvent } from '../debugLog'
-import { listMicrophones } from '../audio'
+import { listInputDevices } from '../audio'
 import type { OverlayService } from './OverlayService'
 import type { RecorderState } from './types'
 import {
@@ -233,12 +232,9 @@ export class MicLevelMonitor {
     }
 
     try {
-      const devices = IS_LINUX
-        ? await listMicrophones()
-        : await navigator.mediaDevices.enumerateDevices()
+      const devices = await listInputDevices()
       if (probeSequence !== this.micMuteProbeSequence || !this.host.isRunCurrent(runId)) return
-      const inputs = devices.filter((device) => device.kind === 'audioinput')
-      const selected = inputs.find((device) => device.deviceId === this.host.getSelectedMicId())
+      const selected = devices.find((device) => device.deviceId === this.host.getSelectedMicId())
 
       const label = selected?.label?.trim() || ''
       // 指定设备却无法取得名称时不能回退查系统默认端点，否则可能把另一支麦克风的状态报过来。

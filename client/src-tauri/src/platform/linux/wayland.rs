@@ -291,8 +291,14 @@ fn spawn_portal_loop(
             // session 的创建/关闭都在 run_portal_session 内部完成：它自己监听设置变化，
             // 保证任何退出路径都会先 close()。以前用外层 select! 直接取消 Future，
             // session.close() 永远不执行，重绑后旧 session 一直挂在 portal 上。
-            let shortcuts = plan.into_iter().map(PortalShortcut::into_new_shortcut).collect();
-            let exit = match run_portal_session(&app, &hf, &ai, shortcuts, &mut rx).await {
+            let shortcuts: Vec<_> = plan
+                .into_iter()
+                .map(PortalShortcut::into_new_shortcut)
+                .collect();
+            crate::commands::system::write_log_line(&format!(
+                "[portal] binding hf={hf:?} ai={ai:?} evdev={evdev_active}"
+            ));
+            let exit = match run_portal_session(&app, shortcuts, &mut rx).await {
                 Ok(exit) => {
                     failures = 0;
                     exit
@@ -334,10 +340,12 @@ fn spawn_portal_loop(
     });
 }
 
+/// 建立一次 Portal session 并守着它。
+///
+/// 只收「已经算好的」shortcut 计划：绑定哪些、带不带首选触发键由调用方决定，
+/// 这里不关心设置字符串本身（日志由调用方打）。
 async fn run_portal_session(
     app: &tauri::AppHandle,
-    hf_setting: &str,
-    ai_setting: &str,
     shortcuts: Vec<NewShortcut>,
     rx: &mut tokio::sync::watch::Receiver<(String, String)>,
 ) -> Result<PortalExit, String> {
@@ -365,7 +373,8 @@ async fn run_portal_session(
             .await
             .map_err(|e| format!("bind shortcuts: {e}"))?;
         crate::commands::system::write_log_line(&format!(
-            "[portal] global shortcuts bound (hands_free={hf_setting:?} ai={ai_setting:?}); user can adjust bindings in the KDE dialog"
+            "[portal] global shortcuts bound ({} entries); user can adjust bindings in the KDE dialog",
+            shortcuts.len()
         ));
 
         let mut activated = portal

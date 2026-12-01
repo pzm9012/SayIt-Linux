@@ -499,6 +499,15 @@ export class RecorderOrchestrator {
       if (presetId) void this.handlePresetSwitch(presetId)
     })
 
+    // 原生采集异常结束：采集线程没了，但这一代仍停在 recording。收掉它并提示，
+    // 否则界面会一直挂着等用户手动停（旧实现在拔麦后就是这样）。
+    void bridge.onNativeCaptureEnded((reason) => {
+      if (this.state !== 'recording') return
+      addRuntimeEvent('error', 'recorder', 'Native capture ended unexpectedly', { reason })
+      this.overlayService.showError(t('recorder.microphoneUnavailable'))
+      void this.stopRecording()
+    })
+
     bridge.onEscapeAction(({ mode, token }) => {
       if (mode === 'cancel_recording') {
         // Esc 可能在录音 stop 已发起、事件尚在 dispatcher 队列时到达；若此时已进入

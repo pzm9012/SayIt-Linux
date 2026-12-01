@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 
 use once_cell::sync::Lazy;
 use serde::Serialize;
+use tauri::Emitter;
 
 use super::audio::{capture_sources, default_capture_source, CaptureSource};
 
@@ -69,6 +70,44 @@ fn build_endpoints(sources: &[CaptureSource], default_name: Option<&str>) -> Vec
         .collect()
 }
 
+/// 持续把子进程 stderr 收进缓冲（只留尾部 4 KB）。
+///
+/// 采集进程的失败原因（`Invalid device`、`Connection refused`、`pa_stream_connect_record failed`）
+/// 全在 stderr 上；直接 `Stdio::null()` 只能报一句「没有输出音频」，等于把线索扔掉。
+fn drain_stderr(mut pipe: std::process::ChildStderr) -> Arc<Mutex<Vec<u8>>> {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&buffer);
+    let _ = std::thread::Builder::new()
+        .name("linux-native-audio-stderr".to_string())
+        .spawn(move || {
+            let mut chunk = [0u8; 512];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.extend_from_slice(&chunk[..n]);
+                if guard.len() > 4096 {
+                    let cut = guard.len() - 4096;
+                    guard.drain(..cut);
+                }
+            }
+        });
+    buffer
+}
+
+/// stderr 的尾部（最多 300 字），拼错误原因用。
+fn stderr_tail(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
+    let bytes = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let lossy = String::from_utf8_lossy(&bytes);
+    let trimmed = lossy.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let count = trimmed.chars().count();
+    trimmed.chars().skip(count.saturating_sub(300)).collect()
+}
+
 /// 枚举当前 PipeWire/PulseAudio 真实采集源（已过滤 `.monitor`）。
 pub fn list_microphones() -> Vec<NativeMicEndpoint> {
     let sources = capture_sources();
@@ -89,7 +128,7 @@ fn spawn_capture_process(target_source: Option<&str>) -> Result<(Child, &'static
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if let Some(dev) = target_source {
         parec.arg(format!("--device={dev}"));
     }
@@ -110,7 +149,7 @@ fn spawn_capture_process(target_source: Option<&str>) -> Result<(Child, &'static
     ])
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    .stderr(Stdio::piped());
     if let Some(dev) = target_source {
         pw.arg(format!("--target={dev}"));
     }
@@ -169,6 +208,7 @@ pub fn stop() {
 pub fn start(
     requested_device_id: Option<&str>,
     on_chunk: tauri::ipc::Channel<tauri::ipc::Response>,
+    app: tauri::AppHandle,
 ) -> Result<NativeCaptureStarted, String> {
     stop();
 
@@ -180,32 +220,23 @@ pub fn start(
         .map(str::trim)
         .filter(|s| !is_pseudo_device_id(s));
 
-    // 若设置里存的是旧版 WebKitGTK 遗留的哈希 deviceId 或已拔出的设备名，
+    // 用户明确选中的那一项（只查一次，下面回退和 --device 都用它）。
+    // 对不上说明设置里是旧版 WebKitGTK 遗留的哈希 deviceId，或设备已拔掉：
     // 回退到系统默认源，避免 parec 直接因无效 --device 报错。
-    let resolved_source: Option<&CaptureSource> = match requested {
-        Some(req) => match sources.iter().find(|s| s.name == req) {
-            Some(matched) => Some(matched),
-            None => {
-                crate::commands::system::write_log_line(&format!(
-                    "[RUST] [linux-audio] requested device {req:?} not found in pactl sources; falling back to default"
-                ));
-                default_name
-                    .as_deref()
-                    .and_then(|def| sources.iter().find(|s| s.name == def))
-            }
-        },
-        None => default_name
-            .as_deref()
-            .and_then(|def| sources.iter().find(|s| s.name == def)),
-    };
+    let explicit = requested.and_then(|req| sources.iter().find(|s| s.name == req));
+    if requested.is_some() && explicit.is_none() {
+        crate::commands::system::write_log_line(&format!(
+            "[RUST] [linux-audio] requested device {:?} not found in pactl sources; falling back to default",
+            requested.unwrap_or_default()
+        ));
+    }
+    let default_source = default_name
+        .as_deref()
+        .and_then(|def| sources.iter().find(|s| s.name == def));
+    let resolved_source = explicit.or(default_source);
 
     // 只有用户显式选中且匹配的设备才传 --device；跟随默认时不传参数让 PipeWire 路由到默认源。
-    let explicit_target = requested.and_then(|req| {
-        sources
-            .iter()
-            .find(|s| s.name == req)
-            .map(|s| s.name.as_str())
-    });
+    let explicit_target = explicit.map(|s| s.name.as_str());
 
     let (mut child, backend) = spawn_capture_process(explicit_target)?;
     let mut stdout = child
@@ -213,11 +244,15 @@ pub fn start(
         .take()
         .ok_or_else(|| format!("{backend} stdout pipe unavailable"))?;
 
+    let stderr_buffer = child.stderr.take().map(drain_stderr);
+
     let stop_flag = Arc::new(AtomicBool::new(false));
     let child_arc = Arc::new(Mutex::new(Some(child)));
 
     let thread_stop = Arc::clone(&stop_flag);
     let thread_child = Arc::clone(&child_arc);
+    let thread_stderr = stderr_buffer.clone();
+    let thread_app = app.clone();
 
     // 首块数据信号：true = 真的收到了音频字节；false = 读线程在任何字节之前就退出了
     // （进程没起来 / 设备被占用 / 参数不支持）。两者都必须报错——否则前端看到的是
@@ -263,6 +298,17 @@ pub fn start(
             if !announced {
                 // 一个字节都没送出来就结束了：让 start() 立刻失败，不必等超时。
                 let _ = first_tx.send(false);
+            } else if !thread_stop.load(Ordering::Relaxed) {
+                // 中途异常结束（拔麦、PipeWire 重启、设备被独占）：采集线程没了但
+                // 前端还在「正在录音」，必须主动通知，否则界面一直挂着等用户手动停。
+                let reason = thread_stderr
+                    .as_ref()
+                    .map(stderr_tail)
+                    .unwrap_or_default();
+                let _ = thread_app.emit(
+                    "native-capture-ended",
+                    serde_json::json!({ "reason": reason }),
+                );
             }
 
             // 线程退出时确保子进程被回收
@@ -304,21 +350,37 @@ pub fn start(
 
     // 等第一块音频（正常 20–60ms 就到）。超时/提前退出都按启动失败处理——
     // 宁可让用户看到一条明确错误，也不要静默录出 0 字节。
+    let failure_detail = || {
+        stderr_buffer
+            .as_ref()
+            .map(stderr_tail)
+            .filter(|text| !text.is_empty())
+            .map(|text| format!(": {text}"))
+            .unwrap_or_default()
+    };
+
     match first_rx.recv_timeout(std::time::Duration::from_millis(1200)) {
         Ok(true) => {}
         Ok(false) => {
             stop();
             return Err(format!(
-                "{backend} exited without producing audio (device busy, PipeWire not running, or unsupported format)"
+                "{backend} exited without producing audio{}",
+                failure_detail()
             ));
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
             stop();
-            return Err(format!("{backend} exited without producing audio"));
+            return Err(format!(
+                "{backend} exited without producing audio{}",
+                failure_detail()
+            ));
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             stop();
-            return Err(format!("{backend} produced no audio within 1200ms"));
+            return Err(format!(
+                "{backend} produced no audio within 1200ms{}",
+                failure_detail()
+            ));
         }
     }
 

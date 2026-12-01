@@ -93,7 +93,7 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
   切换仍走 X11 抓取，在 Wayland 原生窗口上不生效（见「已知限制」）。
 - 单键设置（如默认的右 Alt）表达不成 GTK 加速器：**evdev 在场时归 evdev**（避免
   与 Portal 双触发），**evdev 不在场时仍会建 Portal session**，由用户在 KDE 对话框里
-  指定一个组合键——否则 Wayland 无 evdev 的用完全无路可走。
+  指定一个组合键——否则 Wayland 无 evdev 的用户完全无路可走。
 - 改快捷键会重新绑定 Portal（关旧 session、按新设置重建），不需要重启应用。
 - 免提 / AI 开关存的是 **Tauri accelerator** 格式（`Super+D`、`Control+Up`、
   `Alt+Shift+3`），Portal 解析时同时兼容历史的 DOM `event.code` 格式
@@ -201,6 +201,8 @@ sudo pacman -U ./sayit-0.2.6-1-x86_64.pkg.tar.zst
   `unset RUSTFLAGS CFLAGS CXXFLAGS LDFLAGS`，**勿移除**。
 - Rust release（lto）约 5–15 分钟；transcribe-cpp 的 C++ 树首次编译约 20 分钟，
   之后走缓存。
+- 运行时依赖里 `libpulse` 是硬依赖（`parec` 采集 + `pactl` 端点枚举都由它提供）；
+  `pipewire-audio`（`pw-record` 回退）放在 `optdepends`。
 
 ### 5.2 deb
 
@@ -305,11 +307,15 @@ maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的�
 - **原生采集没有回声消除 / 降噪**：Linux 直接取 `parec` 的原始 16 kHz s16le，
   没有 WebKit `getUserMedia` 的 `echoCancellation` / `noiseSuppression`。外放回采
   由「录音期间静音系统输出」兜底（见 4.1）。
-- **录音中拔掉已选麦克风**：`parec` 会随设备消失而退出，本次录音随即结束；重新
-  开始录音会回落到系统默认源。
+- **录音中拔掉已选麦克风**：`parec` 随设备消失退出，采集线程向主窗发出
+  `native-capture-ended` 事件（`reason` 带 stderr 尾部），前端随即结束本次录音并
+  提示「麦克风不可用」；重新开始录音会回落到系统默认源。
 
 ## 七、排障
 
+- **采集中途断开**：日志里搜 `native-capture-ended`；同一行会带 `parec`/`pw-record`
+  的 stderr 尾部（`Invalid device`、`pa_stream_connect_record failed` 之类），
+  前端收到即结束本次录音。
 - **录音无声**：Linux 的采集走 `platform/linux/capture.rs`（`parec`，失败回落
   `pw-record`），**不再经过 WebKit 的 `getUserMedia`**。启动时会等第一块音频：
   进程没起来、设备被占用、PipeWire 没运行都会直接报错并在日志里留下

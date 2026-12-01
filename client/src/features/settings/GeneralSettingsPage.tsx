@@ -10,7 +10,7 @@ import { listMicrophones, normalizeSelectedMicId, startCapture, stopCapture } fr
 import { resolveMicPlan, type MicPlan } from '@/services/micRouting'
 import { refreshRecorderSettings } from '@/services/recorder'
 import { getPresetShortcuts, getSetting, setSetting } from '@/services/store'
-import { computeBarsFromPCM, createWaveformBarState, drawBars, resetWaveform } from '@/services/waveform'
+import { createWaveformBarState, drawBars, drawPCMBars, resetWaveform } from '@/services/waveform'
 import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/ui/segmented'
 import AppSection from './AppSection'
@@ -91,9 +91,13 @@ export default function GeneralSettingsPage() {
 
   // 试音是设置页里的 5 秒临时采集。切 tab / 关设置窗会卸载本组件，若不管它，
   // 5 秒到点的 stopCapture() 会把用户刚用热键开始的正式录音静默掐断。
-  useEffect(() => () => {
-    unmountedRef.current = true
-    const timers = testTimersRef.current
+  useEffect(() => {
+    // StrictMode 下 effect 会「挂载 → 清理 → 再挂载」；不在挂载时复位的话，
+    // 清理设置的 true 会一直留到真正卸载之后，导致试音永远以为组件已经没了。
+    unmountedRef.current = false
+    return () => {
+      unmountedRef.current = true
+      const timers = testTimersRef.current
     if (timers.interval) {
       clearInterval(timers.interval)
       timers.interval = null
@@ -102,9 +106,10 @@ export default function GeneralSettingsPage() {
       clearTimeout(timers.timeout)
       timers.timeout = null
     }
-    const teardown = testTeardownRef.current
-    testTeardownRef.current = null
-    teardown?.()
+      const teardown = testTeardownRef.current
+      testTeardownRef.current = null
+      teardown?.()
+    }
   }, [])
 
   useEffect(() => {
@@ -258,25 +263,7 @@ export default function GeneralSettingsPage() {
           if (!canvas) return
           const ctx = canvas.getContext('2d')
           if (!ctx) return
-          const heights = computeBarsFromPCM(pcm, barState, {
-            barCount: 24,
-            minHeight: 2,
-            maxHeight: canvas.height * 0.85,
-          })
-          ctx.clearRect(0, 0, canvas.width, canvas.height)
-          const barWidth = 3
-          const gap = 2
-          const totalWidth = heights.length * (barWidth + gap) - gap
-          const startX = (canvas.width - totalWidth) / 2
-          for (let i = 0; i < heights.length; i++) {
-            const barH = heights[i]
-            const x = startX + i * (barWidth + gap)
-            const y = (canvas.height - barH) / 2
-            ctx.fillStyle = `rgba(34, 197, 94, ${0.4 + (barH / canvas.height) * 0.6})`
-            ctx.beginPath()
-            ctx.roundRect(x, y, barWidth, barH, 1.5)
-            ctx.fill()
-          }
+          drawPCMBars(canvas, ctx, pcm, barState, { barCount: 24 })
         }
 
         await startCapture(

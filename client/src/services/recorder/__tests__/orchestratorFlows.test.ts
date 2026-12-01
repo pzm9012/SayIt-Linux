@@ -69,6 +69,7 @@ vi.mock('../../bridge', () => {
     onOverlayOpenLink: h.on('open-link'),
     onPTTTimeoutWarning: h.on('timeout-warning'),
     onEscapeAction: h.on('escape'),
+    onNativeCaptureEnded: h.on('native-capture-ended'),
     onCardDismissed: h.on('card-dismissed'),
     onCardHotkey: h.on('card-hotkey'),
     notifyCardDismissed: fn(),

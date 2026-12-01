@@ -16,8 +16,7 @@
 // macOS 看 CoreAudio 报的连接类型（is_virtual_transport，BlackHole 之类报 `virt`）。
 
 import { invoke } from '@tauri-apps/api/core'
-import { IS_LINUX } from '@/lib/platform'
-import { isPseudoInputDevice, listMicrophones, realInputEndpoints, stripUsbIds, type MicEndpoint } from './audio'
+import { isPseudoInputDevice, listInputDevices, realInputEndpoints, stripUsbIds, type MicEndpoint } from './audio'
 import { getSetting, setSetting } from './store'
 
 /** 原生层 list_capture_endpoints 的一项。 */
@@ -138,16 +137,7 @@ export async function listCaptureEndpoints(): Promise<CaptureEndpoint[]> {
 
 async function snapshotWebInputs(): Promise<MicEndpoint[]> {
   try {
-    const list = IS_LINUX
-      ? await listMicrophones()
-      : await navigator.mediaDevices.enumerateDevices()
-    return list
-      .filter((device) => device.kind === 'audioinput')
-      .map((device) => ({
-        deviceId: String(device.deviceId || ''),
-        groupId: String(device.groupId || ''),
-        label: String(device.label || ''),
-      }))
+    return await listInputDevices()
   } catch {
     return []
   }

@@ -424,6 +424,19 @@ export function onAiCleanupChanged(cb: (enabled: boolean) => void) {
   return () => { unlisten.then((fn) => fn()) }
 }
 
+/**
+ * 原生采集异常结束（拔麦、PipeWire 重启、设备被独占）。
+ *
+ * `reason` 是采集进程 stderr 的尾部，拿不到时为空串。采集线程已经退出，
+ * 前端必须自己结束这一代录音，否则界面会一直停在「正在录音」。
+ */
+export function onNativeCaptureEnded(cb: (reason: string) => void) {
+  const unlisten = listen<{ reason?: string }>('native-capture-ended', (event) => {
+    cb(String(event.payload?.reason || ''))
+  })
+  return () => { unlisten.then((fn) => fn()) }
+}
+
 /** AI 整理快捷键被触发；前端负责更新内存、持久化和悬浮窗提示。 */
 export function onAiCleanupToggleRequested(cb: () => void) {
   const unlisten = listen('toggle-ai-cleanup', () => cb())

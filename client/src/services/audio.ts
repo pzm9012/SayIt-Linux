@@ -22,18 +22,11 @@ let usingFallback = false
 let nativeCaptureActive = false
 let nativeCaptureGen = 0
 
-interface NativeMicEndpoint {
-  deviceId: string
-  groupId: string
-  label: string
-  isDefault?: boolean
-}
-
 interface NativeCaptureStarted {
   deviceId: string
   groupId: string
   label: string
-  devices: NativeMicEndpoint[]
+  devices: MicEndpoint[]
   backend: string
 }
 
@@ -276,7 +269,7 @@ registerProcessor('pcm-processor', PCMProcessor);
  * 那时候已经有一路采集在跑，再开一路是真实故障。失败一律退化成空快照，
  * 调用方会落到"只显示端点名"这条兜底，不影响采集。
  */
-async function listNativeMicrophones(): Promise<NativeMicEndpoint[]> {
+async function listNativeMicrophones(): Promise<MicEndpoint[]> {
   try {
     const raw = await invoke<unknown>('list_native_microphones')
     if (!Array.isArray(raw)) return []
@@ -307,6 +300,28 @@ async function snapshotInputEndpoints(): Promise<MicEndpoint[]> {
         deviceId: String(d.deviceId || ''),
         groupId: String(d.groupId || ''),
         label: String(d.label || ''),
+      }))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 当前可用的输入设备（平台差异收在这里，调用方不再各自写 `IS_LINUX ? ... : ...`）。
+ *
+ * Linux 走 Rust 侧 pactl 枚举：WebKitGTK 的 `enumerateDevices()` 会连带探测摄像头，
+ * 经 portal 触发桌面摄像头授权，而原生采集本来就不需要 WebKit 的设备 id。
+ */
+export async function listInputDevices(): Promise<MicEndpoint[]> {
+  if (IS_LINUX) return listNativeMicrophones()
+  try {
+    const list = await navigator.mediaDevices.enumerateDevices()
+    return list
+      .filter((device) => device.kind === 'audioinput')
+      .map((device) => ({
+        deviceId: String(device.deviceId || ''),
+        groupId: String(device.groupId || ''),
+        label: String(device.label || ''),
       }))
   } catch {
     return []

@@ -140,6 +140,43 @@ export function computeBarsFromPCM(
  * Draw centered vertical bars from time-domain audio data.
  * Uses AGC: quiet speech gets amplified, loud speech gets compressed.
  */
+/**
+ * 把一帧 16-bit PCM 画成居中的柱状波形。
+ *
+ * 设置页的「测试麦克风」用它：原生采集给的是原始 PCM，没有 AnalyserNode 可画，
+ * 柱高仍走 `computeBarsFromPCM`，与悬浮窗保持一致的手感。
+ */
+export function drawPCMBars(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  pcm: Int16Array,
+  state: WaveformBarState,
+  opts: { barCount: number; color?: (ratio: number) => string },
+) {
+  const heights = computeBarsFromPCM(pcm, state, {
+    barCount: opts.barCount,
+    minHeight: 2,
+    maxHeight: canvas.height * 0.85,
+  })
+  const color = opts.color
+    ?? ((ratio: number) => `rgba(34, 197, 94, ${0.4 + ratio * 0.6})`)
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  const barWidth = 3
+  const gap = 2
+  const totalWidth = heights.length * (barWidth + gap) - gap
+  const startX = (canvas.width - totalWidth) / 2
+  for (let i = 0; i < heights.length; i++) {
+    const barH = heights[i]
+    const x = startX + i * (barWidth + gap)
+    const y = (canvas.height - barH) / 2
+    ctx.fillStyle = color(barH / canvas.height)
+    ctx.beginPath()
+    ctx.roundRect(x, y, barWidth, barH, 1.5)
+    ctx.fill()
+  }
+}
+
 export function drawBars(
   ctx: CanvasRenderingContext2D,
   analyser: AnalyserNode,
