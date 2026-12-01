@@ -275,24 +275,18 @@ impl WindowState {
         // webview；等结果卡（需要用户交互）再显示——那时文本注入已经完成。
         // X11 会话不受影响（XTEST 不依赖输入上下文）。
         #[cfg(target_os = "linux")]
-        {
-            let transient = matches!(state_name.as_str(), "listening" | "waiting" | "processing");
-            if transient
-                && crate::platform::linux::SessionKind::detect()
-                    == crate::platform::linux::SessionKind::Wayland
-            {
-                write_log_line(&format!(
-                    "[overlay-health] present skipped (wayland transient state={state_name}) show_id={show_id}"
-                ));
-                // 上一次留下的窗口（如结果卡）要收起来，否则它继续占着焦点。
-                if let Some(overlay) = app.get_webview_window("overlay") {
-                    if overlay.is_visible().unwrap_or(false) {
-                        let _ = overlay.hide();
-                    }
+        if self.should_suppress_wayland_overlay() {
+            write_log_line(&format!(
+                "[overlay-health] present skipped (wayland transient state={state_name}) show_id={show_id}"
+            ));
+            // 上一次留下的窗口（如结果卡）要收起来，否则它继续占着焦点。
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                if overlay.is_visible().unwrap_or(false) {
+                    let _ = overlay.hide();
                 }
-                self.emit_latest(app, false);
-                return show_id;
             }
+            self.emit_latest(app, false);
+            return show_id;
         }
 
         if self.ensure_visible(app, show_id) {
@@ -412,6 +406,23 @@ impl WindowState {
             self.active_generation.load(Ordering::SeqCst),
             compact_json(&self.diagnostic_snapshot(app)),
         ));
+        // 与 present_overlay 同一判据：渲染器 ready 时若正处于 Wayland 瞬态，
+        // 直接 show 会抢走目标应用焦点（fcitx5 随即关掉输入上下文，上屏报
+        // no_focused_ic）。这里以前无条件 ensure_visible，宽限期一到就抢焦点。
+        #[cfg(target_os = "linux")]
+        if self.should_suppress_wayland_overlay() {
+            write_log_line(&format!(
+                "[overlay-health] renderer ready but wayland transient; keep hidden show_id={show_id}"
+            ));
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                if overlay.is_visible().unwrap_or(false) {
+                    let _ = overlay.hide();
+                }
+            }
+            self.emit_latest(app, false);
+            return;
+        }
+
         if self.ensure_visible(app, show_id) {
             self.emit_latest(app, true);
         }
@@ -736,6 +747,21 @@ impl WindowState {
         if !keep_expanded_bounds {
             *current_layout = candidate_layout;
         }
+    }
+
+    /// Wayland 瞬态状态是否必须压掉悬浮窗（录音中 / 等首帧 / 转写中）。
+    ///
+    /// 三个条件同时成立才压：Wayland 会话、fcitx5 桥**在线**（状态改由候选栏显示）、
+    /// 当前是瞬态状态。桥不在线时压掉窗口等于用户零反馈（既无悬浮窗也无候选栏），
+    /// 那就宁可冒抢焦点的风险把窗口显示出来。
+    ///
+    /// 后端收到的状态名是前端 OverlayService 发的 `thinking`，不是 `processing`——
+    /// 这里写错一个词，宽限期弹窗就会重新抢焦点，上屏直接失败。
+    #[cfg(target_os = "linux")]
+    fn should_suppress_wayland_overlay(&self) -> bool {
+        crate::platform::linux::SessionKind::detect() == crate::platform::linux::SessionKind::Wayland
+            && crate::platform::linux::fcitx5::connected()
+            && matches!(self.latest_state_name().as_str(), "listening" | "waiting" | "thinking")
     }
 
     fn latest_state_name(&self) -> String {

@@ -683,9 +683,18 @@ export class RecorderOrchestrator {
     this.clearProcessingTimeout()
     this.micLevel.clearAutoCancelTimer()
     this.micLevel.invalidateProbes()
+    // 每秒刷新的「🎤 录音中 Ns」定时器：不在这里停掉，窗口/会话销毁后它还在跑，
+    // 会一直往 fcitx5 候选栏推状态（桥在线时甚至把"录音中"永久留在候选栏）。
+    this.stopStatusTicker()
     this.overlayService.dispose()
     stopInsertionTargetTracking()
     void stopCapture().catch(() => { })
+    if (IS_LINUX) {
+      void bridge.fcitx5SetStatus('').catch(() => { })
+      void bridge.fcitx5UpdatePreedit('', false).catch(() => { })
+    }
+    // 录音期静音了系统输出的话，退出/卸载前必须恢复（否则扬声器永久静音）。
+    this.restoreSystemMuteIfNeeded()
     this.provider.disconnect()
   }
 
@@ -895,7 +904,10 @@ export class RecorderOrchestrator {
           push()
         }, 1000)
       } else if (to === 'processing') {
-        void bridge.fcitx5SetStatus(t('fcitx5.statusProcessing')).catch(() => {})
+        // 停采即清预编辑：等结果期间目标输入框不该留着上一次的半截文本。
+        void bridge.fcitx5UpdatePreedit('', false).catch(() => { })
+        // 这里**不**写「转写中」：取消/报错也会经过 processing，先写再清就会让
+        // 候选栏闪一下"✨ 转写中"。真正的转写入口（showThinking）才写。
       } else {
         void bridge.fcitx5SetStatus('').catch(() => {})
       }
@@ -2133,6 +2145,8 @@ export class RecorderOrchestrator {
       // peakAmplitude=0 且 silenceRatio=1 → 麦克风送来的是纯静音，与 ASR/网络无关。
       audioStats,
     })
+    // Linux：候选栏进入「转写中」（取消/报错路径不会走到这里，不会闪）。
+    if (IS_LINUX) void bridge.fcitx5SetStatus(t('fcitx5.statusProcessing')).catch(() => { })
     this.overlayService.showThinking(audioDur, runId, {
       ai: aiPolicy.allowCall,
       ...(this.run.intent !== 'dictate' && { note: this.run.intent }),

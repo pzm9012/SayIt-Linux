@@ -187,8 +187,8 @@ fn notify_storage_recovery(recovery: storage::StorageRecovery) {
     });
     #[cfg(target_os = "macos")]
     crate::platform::macos::appkit::show_alert_async("SayIt", &text);
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let _ = text;
+    #[cfg(target_os = "linux")]
+    platform::linux::notify::show_alert_async("SayIt", &text);
 }
 
 /// 主窗的图标和 WebView2 事件处理器（麦克风权限、证书、渲染进程崩溃）。
@@ -356,8 +356,11 @@ fn prepare_main_window(app: &tauri::AppHandle, main_window: &tauri::WebviewWindo
 }
 
 /// 第二次启动（交给已在运行的实例）时，是不是应该保持隐藏：带了 `--minimized`（登录项）、
-/// 又不是自动更新装完后要跳关于页的那次重新打开。目前只在 macOS 上用。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// 又不是自动更新装完后要跳关于页的那次重新打开。
+///
+/// macOS 与 Linux 都会把 `--minimized` 写进登录自启项：用户登录时应用已在运行，
+/// 自启那次请求不能把主窗突然拉出来。
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn second_launch_should_stay_hidden(args: &[String]) -> bool {
     args.iter().any(|a| a == "--minimized") && !args.iter().any(|a| a == "--open-about")
 }
@@ -456,11 +459,17 @@ fn notify_main_window_unavailable() {
     });
     #[cfg(target_os = "macos")]
     crate::platform::macos::appkit::show_alert_async("SayIt", &text);
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let _ = text;
+    #[cfg(target_os = "linux")]
+    platform::linux::notify::show_alert_async("SayIt", &text);
 }
 
 fn main() {
+    // Linux：NVIDIA 专有驱动 + WebKitGTK DMABUF 渲染器会黑窗。必须在 main() 最顶部
+    // 设置——以前放在中段，一旦将来有任何线程/GTK 初始化提前跑起来，
+    // `set_var` 就不再安全（Rust 2024 已把它标成 unsafe）。
+    #[cfg(target_os = "linux")]
+    let nvidia_dmabuf_disabled = platform::linux::webkit::ensure_nvidia_dmabuf_workaround();
+
     // Mirror the Rust log facade to sayit.log as well as stderr. This is essential on
     // Windows release builds (`windows_subsystem = "windows"`), where stderr is invisible.
     // It also captures tauri-runtime-wry errors such as the original WebView2 HRESULT.
@@ -477,6 +486,12 @@ fn main() {
             writeln!(buf, "{line}")
         })
         .init();
+
+    // 这里已经在 logger 初始化之后：NVIDIA 兜底的结果才写得进日志。
+    #[cfg(target_os = "linux")]
+    if nvidia_dmabuf_disabled {
+        log::info!("[webkit] NVIDIA driver detected, disabling DMABUF renderer");
+    }
 
     // ── 全局 panic 钩子（悬浮窗/热键间歇性失效排查埋点）──
     // 生产环境用 windows_subsystem="windows"，没有控制台窗口，任何线程 panic 的
@@ -553,10 +568,6 @@ fn main() {
     // 否则 Prompt、热词里打的 " 和 -- 会被换成弯引号和长破折号（见 appkit.rs）。
     #[cfg(target_os = "macos")]
     platform::macos::appkit::disable_webkit_smart_substitutions();
-
-    // Linux：NVIDIA 专有驱动 + WebKitGTK DMABUF 渲染器黑窗，赶在 GTK 初始化前兜底。
-    #[cfg(target_os = "linux")]
-    platform::linux::webkit::ensure_nvidia_dmabuf_workaround();
 
     let db_path = dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -708,9 +719,9 @@ fn main() {
                     return;
                 }
             }
-            // macOS：登录项带 --minimized 启动时 SayIt 可能已经在跑（用户先手动打开了），
-            // 这时把启动请求交给已有实例就够了，不能把主窗口调出来。
-            #[cfg(target_os = "macos")]
+            // macOS / Linux：登录项带 --minimized 启动时 SayIt 可能已经在跑
+            //（用户先手动打开了），这时把启动请求交给已有实例就够了。
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if second_launch_should_stay_hidden(&args) {
                 log::info!("Second launch with --minimized while already running; staying hidden");
                 return;
@@ -1063,11 +1074,18 @@ fn main() {
                 }
             }
             if let tauri::RunEvent::Exit = event {
-                // Linux：退出前解除 fcitx5 桥的 Esc 拦截。否则插件会带着
+                // Linux：退出前**同步**解除 fcitx5 桥的 Esc 拦截。否则插件会带着
                 // dictationActive=true 的状态留在 fcitx5 进程里，把 Esc 一直吞掉
-                // （用户在 Konsole 里按 Esc 完全无效）。插件侧另有 TTL 兜底。
+                // （用户在 Konsole 里按 Esc 完全无效）。异步 send 在这里必丢——
+                // 本回调一返回运行时就开始销毁。插件侧另有 TTL 兜底。
+                //
+                // 顺带把录音期静音的扬声器恢复回来：托盘退出/崩溃前不恢复的话，
+                // 用户的输出设备会永久停在静音。
                 #[cfg(target_os = "linux")]
-                platform::linux::fcitx5::set_dictation_state(false, false);
+                {
+                    platform::linux::fcitx5::disarm_blocking();
+                    let _ = commands::audio_mute::restore_system_output();
+                }
                 commands::system::install_pending_update_on_exit(app_handle);
             }
         });

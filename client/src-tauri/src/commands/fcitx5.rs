@@ -10,10 +10,10 @@
 /// 带 cfg 分支**——否则 Windows/macOS 构建会直接在此处失败（本文件被
 /// `commands/mod.rs` 无条件声明）。
 #[tauri::command]
-pub fn fcitx5_update_preedit(text: String, active: bool) -> Result<(), String> {
+pub async fn fcitx5_update_preedit(text: String, active: bool) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        crate::platform::linux::fcitx5::update_preedit(&text, active)
+        crate::platform::linux::fcitx5::update_preedit(&text, active).await
     }
     #[cfg(not(target_os = "linux"))]
     {

@@ -19,16 +19,14 @@ pub fn capture_context_with_text(reason: &str, include_text_context: bool) -> Ap
         ..Default::default()
     };
 
-    let client = match crate::platform::linux::x11::X11Client::connect() {
-        Ok(client) => client,
-        Err(_) => {
-            if include_text_context {
-                ctx.text_context_diag = Some(super::text_diag("no_foreground", None, started));
-            }
-            return ctx;
-        }
-    };
-    let info = client.active_window_info();
+    // 纯 Wayland（无 XWayland、DISPLAY 为空）连不上 X11，但 fcitx5 桥仍能给出
+    // program / 密码框 / 前后文——那是 Wayland 下唯一的上下文来源。以前这里直接
+    // `return ctx`，把密码框判定和正文一起丢了。
+    let client = crate::platform::linux::x11::X11Client::connect().ok();
+    let info = client
+        .as_ref()
+        .map(|client| client.active_window_info())
+        .unwrap_or_default();
     // _NET_ACTIVE_WINDOW 为空 = 焦点在 Wayland 原生窗口上（X11 看不到）。
     // 此时**不能直接返回**：fcitx5 仍能给出 program / 密码框 / 前后文，
     // 那是 Wayland 下唯一可用的上下文来源（此前这里 return 掉，导致
@@ -67,17 +65,17 @@ pub fn capture_context_with_text(reason: &str, include_text_context: bool) -> Ap
                 }
                 return ctx;
             }
-            if fctx.has_surrounding {
+            // 用户关掉「上下文感知」时只填窗口级/焦点/密码框字段，绝不把编辑器
+            // 正文读出来返回（契约见 context/mod.rs 的 include_text_context）。
+            if include_text_context && fctx.has_surrounding {
                 ctx.text_context = Some(super::TextContext {
                     source: "fcitx5_surrounding".to_string(),
                     text_before: fctx.text_before,
                     selected_text: fctx.selected_text,
                     text_after: fctx.text_after,
-                    selection_truncated: false,
+                    selection_truncated: fctx.selection_truncated,
                 });
-                if include_text_context {
-                    ctx.text_context_diag = Some(super::text_diag("captured", None, started));
-                }
+                ctx.text_context_diag = Some(super::text_diag("captured", None, started));
                 return ctx;
             }
         }
@@ -92,8 +90,16 @@ pub fn capture_context_with_text(reason: &str, include_text_context: bool) -> Ap
 }
 
 /// 前台窗口所在显示器的几何（CRTC，物理像素）。
+///
+/// 走共享连接：悬浮窗显示期间每 400ms 会被调一次（指针优先时的兜底），而新建一条
+/// X 连接要额外做版本协商、设备查询、键位表与修饰表读取。
 pub fn capture_foreground_monitor() -> Option<MonitorBounds> {
-    let client = crate::platform::linux::x11::X11Client::connect().ok()?;
+    crate::platform::linux::x11::with_shared_client(foreground_monitor_with).flatten()
+}
+
+fn foreground_monitor_with(
+    client: &crate::platform::linux::x11::X11Client,
+) -> Option<MonitorBounds> {
     let window = client.active_window()?;
     let geometry = client.conn().get_geometry(window).ok()?.reply().ok()?;
     let pos = client
@@ -114,11 +120,13 @@ pub fn capture_foreground_monitor() -> Option<MonitorBounds> {
 
 /// 鼠标指针所在显示器的几何。悬浮窗跟着指针走（与 Windows 行为一致）。
 pub fn capture_cursor_monitor() -> Option<MonitorBounds> {
-    let client = crate::platform::linux::x11::X11Client::connect().ok()?;
-    let (x, y) = client.pointer_position()?;
-    client
-        .monitors()
-        .into_iter()
-        .find(|m| m.left <= x && x < m.right && m.top <= y && y < m.bottom)
-        .or_else(|| client.monitors().into_iter().next())
+    crate::platform::linux::x11::with_shared_client(|client| {
+        let (x, y) = client.pointer_position()?;
+        client
+            .monitors()
+            .into_iter()
+            .find(|m| m.left <= x && x < m.right && m.top <= y && y < m.bottom)
+            .or_else(|| client.monitors().into_iter().next())
+    })
+    .flatten()
 }

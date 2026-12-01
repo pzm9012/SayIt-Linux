@@ -5,10 +5,14 @@
 //! - 枚举采集端点与查询麦克风静音状态（解析 `pactl -f json list sources`，PipeWire ≥ 0.3.56
 //!   的 pulse 兼容层支持 JSON 输出；工具不可用时返回空表，前端退回「跟随系统默认」）。
 
-/// 保存的「静音前的原始状态」（默认输出设备是否静音）。
-#[derive(Debug, Clone, Copy)]
+/// 保存的「静音前的原始状态」。
+///
+/// `sink` 记录当时的默认输出设备名：录音期间用户切了默认输出的话，
+/// `@DEFAULT_AUDIO_SINK@` 已经不是被我们静音的那台，恢复就会静错设备。
+#[derive(Debug, Clone)]
 pub struct SavedOutputState {
     pub muted: bool,
+    pub sink: Option<String>,
 }
 
 /// 一个处于启用状态的采集源（已过滤 `.monitor` 环回）。
@@ -24,31 +28,87 @@ pub struct CaptureSource {
     pub bus: String,
 }
 
+/// 子进程上限：wpctl/pactl 卡住（PipeWire 半死、D-Bus 超时）时不能把调用方拖死，
+/// 尤其是 `run_status` 会被录音起停路径同步调用。
+const SUBPROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// 等子进程结束，超时即 kill。返回 None 表示超时或等待失败。
+fn wait_with_timeout(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + SUBPROCESS_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 /// 运行外部命令，只看退出码。设置类命令（wpctl set-mute / pactl set-sink-mute）
 /// 成功时 **stdout 恒为空**，用 `run()` 会把成功误判成失败——那会让调用方
 /// 以为静音没生效而不写入「原状态」，于是录音结束后扬声器永远停在静音。
 fn run_status(program: &str, args: &[&str]) -> bool {
-    std::process::Command::new(program)
+    let Ok(mut child) = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .spawn()
+    else {
+        return false;
+    };
+    wait_with_timeout(&mut child).is_some_and(|status| status.success())
 }
 
 /// 运行外部命令并取 stdout（成功且非空）。
 fn run(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program)
+    run_with_locale(program, args, false)
+}
+
+/// 以 C locale 运行：`wpctl get-volume` / `pactl get-sink-mute` 的输出是本地化的
+/// （中文 `静音：是`、`Volume: 0.65 [已静音]`），而解析用的是 `contains("yes")` /
+/// `contains("muted")`——非英文环境下恒判「未静音」，录音结束就把用户原本静音的
+/// 扬声器强行开声。采集源枚举（`pactl -f json list sources`）保留原 locale，
+/// 因为 WebKitGTK 报给前端的设备标签就是本地化描述。
+fn run_c_locale(program: &str, args: &[&str]) -> Option<String> {
+    run_with_locale(program, args, true)
+}
+
+fn run_with_locale(program: &str, args: &[&str], c_locale: bool) -> Option<String> {
+    use std::io::Read;
+
+    let mut command = std::process::Command::new(program);
+    command
         .args(args)
         .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    if c_locale {
+        command.env("LC_ALL", "C");
+    }
+    let mut child = command.spawn().ok()?;
+    // 先把 stdout 交给独立线程读：设备多时 `pactl -f json list sources` 可能超过
+    // 管道缓冲区，先 wait 后读会死锁。
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut stdout = stdout;
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let status = wait_with_timeout(&mut child)?;
+    if !status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let bytes = reader.join().ok()?;
+    let text = String::from_utf8_lossy(&bytes).trim().to_string();
     if text.is_empty() {
         None
     } else {
@@ -62,7 +122,7 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
 
 fn wpctl_get_muted() -> Option<bool> {
     // 输出形如 "Volume: 0.65" 或 "Volume: 0.65 [MUTED]"
-    let out = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])?;
+    let out = run_c_locale("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])?;
     Some(out.to_lowercase().contains("muted"))
 }
 
@@ -77,7 +137,7 @@ fn wpctl_set_mute(muted: bool) -> Result<(), String> {
 
 fn pactl_get_muted() -> Option<bool> {
     // 输出形如 "Mute: yes" / "Mute: no"
-    let out = run("pactl", &["get-sink-mute", "@DEFAULT_SINK@"])?;
+    let out = run_c_locale("pactl", &["get-sink-mute", "@DEFAULT_SINK@"])?;
     Some(out.to_lowercase().contains("yes"))
 }
 
@@ -105,18 +165,44 @@ fn set_output_mute(muted: bool) -> Result<(), String> {
     pactl_set_mute(muted)
 }
 
+/// 默认输出设备的节点名（恢复时按名字找，避免中途切默认设备后静错对象）。
+fn default_sink_name() -> Option<String> {
+    run("pactl", &["get-default-sink"])
+}
+
+/// 按名字设置某个 sink 的静音（pactl 的兼容层在 PipeWire 上一直可用）。
+fn pactl_set_named_sink_mute(name: &str, muted: bool) -> Result<(), String> {
+    let value = if muted { "1" } else { "0" };
+    if run_status("pactl", &["set-sink-mute", name, value]) {
+        Ok(())
+    } else {
+        Err(format!("pactl set-sink-mute {name} failed"))
+    }
+}
+
 /// 记录当前默认输出静音状态并将其静音（原本就静音时不做任何设置）。
 pub fn mute_default_output() -> Result<SavedOutputState, String> {
     let muted = get_output_muted()?;
+    let sink = default_sink_name();
     if !muted {
         set_output_mute(true)?;
     }
-    Ok(SavedOutputState { muted })
+    Ok(SavedOutputState { muted, sink })
 }
 
-/// 恢复到 `mute_default_output` 记录的状态（用户原本静音则保持静音）。
-pub fn restore_output(state: SavedOutputState) -> bool {
-    set_output_mute(state.muted).is_ok()
+/// 恢复到 `mute_default_output` 记录的状态。
+pub fn restore_output(state: &SavedOutputState) -> bool {
+    // 原本就是静音的：我们全程没动过它，不需要（也不应该）再发一次 set-mute。
+    if state.muted {
+        return true;
+    }
+    // 优先按录音开始时记住的 sink 名恢复；设备被移除时回落到「当前默认输出」。
+    if let Some(name) = state.sink.as_deref() {
+        if pactl_set_named_sink_mute(name, false).is_ok() {
+            return true;
+        }
+    }
+    set_output_mute(false).is_ok()
 }
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -179,6 +179,11 @@ export interface PlatformPermissions {
   secureInput: boolean
   translocated: boolean
   bundlePath: string
+  // Linux 专属（诊断页展示；macOS/Windows 不返回，故为可选）：
+  // 会话类型（x11 / wayland）、桌面环境（gnome/kde/sway…）、fcitx5 桥是否在线。
+  sessionType?: string
+  desktopEnvironment?: string
+  fcitx5Bridge?: boolean
 }
 
 export function getPlatformPermissions() {

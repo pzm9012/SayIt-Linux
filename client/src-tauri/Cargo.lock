@@ -7189,7 +7189,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow",
 ]
-
-[[patch.unused]]
-name = "tray-icon"
-version = "0.21.3"

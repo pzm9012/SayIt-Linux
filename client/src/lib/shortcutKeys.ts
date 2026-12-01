@@ -462,7 +462,9 @@ function normalizedAcceleratorParts(accelerator: string): string[] {
   const aliases: Record<string, string> = {
     Ctrl: 'Control',
     CommandOrControl: 'Control',
-    Super: 'Meta',
+    // Linux 的 Super 是独立修饰键，不能并成 Meta：并入后会被下面
+    // 「Windows 保留组合」规则一律拦掉（Super+D / Super+Space 全都绑不了）。
+    Super: IS_LINUX ? 'Super' : 'Meta',
     Win: 'Meta',
     Windows: 'Meta',
     Return: 'Enter',
@@ -495,7 +497,7 @@ export function getAcceleratorShortcutValidationError(accelerator: string): stri
   if (has('Control') && has('Alt') && mainKey === 'Delete') {
     return t('shortcut.error.reservedCtrlAltDel')
   }
-  if (has('Meta') && mainKey) {
+  if (has('Meta') && mainKey && !IS_LINUX) {
     return t('shortcut.error.reservedWindows')
   }
   if (has('Alt') && ['F4', 'Tab', 'Escape', 'Space'].includes(mainKey)) {
@@ -736,12 +738,17 @@ export function pttShortcutToAccelerator(setting: string): string | undefined {
 }
 
 function normalizeAccelerator(accelerator: string): string {
-  const order: Record<string, number> = { CommandOrControl: 0, Alt: 1, Shift: 2 }
+  // Super 单独排一位：Linux 上它必须与 CommandOrControl（= Ctrl）区分开，
+  // 否则「Super+D」与「Ctrl+D」会被当成同一个组合而误报冲突。
+  const order: Record<string, number> = { CommandOrControl: 0, Super: 1, Alt: 2, Shift: 3 }
   const aliases: Record<string, string> = {
     Ctrl: 'CommandOrControl',
     Control: 'CommandOrControl',
     Command: 'CommandOrControl',
-    Meta: 'CommandOrControl',
+    Meta: IS_LINUX ? 'Super' : 'CommandOrControl',
+    Win: IS_LINUX ? 'Super' : 'CommandOrControl',
+    Windows: IS_LINUX ? 'Super' : 'CommandOrControl',
+    Super: IS_LINUX ? 'Super' : 'CommandOrControl',
     Enter: 'Return',
     ArrowUp: 'Up',
     ArrowDown: 'Down',
@@ -750,7 +757,8 @@ function normalizeAccelerator(accelerator: string): string {
   }
   return accelerator.split('+')
     .map((part) => aliases[part] || part)
-    .sort((left, right) => (order[left] ?? 3) - (order[right] ?? 3) || left.localeCompare(right))
+    // 主键必须排在最后：兜底权重不能和 Shift(3) 相同，否则 'Shift+D' 会排成 'D+Shift'。
+    .sort((left, right) => (order[left] ?? 4) - (order[right] ?? 4) || left.localeCompare(right))
     .join('+')
 }
 

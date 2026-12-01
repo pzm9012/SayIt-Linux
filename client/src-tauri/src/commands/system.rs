@@ -332,9 +332,15 @@ fn update_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("sayit-update")
 }
 
-/// 更新包的扩展名：Windows 是 NSIS 安装程序，macOS 是装着 SayIt.app 的 zip（见 spawn_installer）。
-#[cfg(not(target_os = "macos"))]
+/// 更新包的扩展名：Windows 是 NSIS 安装程序，macOS 是装着 SayIt.app 的 zip，
+/// Linux 是 AppImage（deb/rpm/pacman 走系统包管理器，不做进程内覆盖）。
+///
+/// 必须三平台显式写：以前是 `not(macos) => "exe"`，Linux 因此把 `.AppImage`
+/// 当成非法包，下载与安装两端全部拒绝，`install_linux_update` 永远不可达。
+#[cfg(target_os = "windows")]
 const UPDATE_PACKAGE_EXTENSION: &str = "exe";
+#[cfg(target_os = "linux")]
+const UPDATE_PACKAGE_EXTENSION: &str = "appimage";
 #[cfg(target_os = "macos")]
 const UPDATE_PACKAGE_EXTENSION: &str = "zip";
 
@@ -847,17 +853,29 @@ fn install_linux_update(file_path: &str, relaunch: bool, app: &AppHandle) -> Res
         return Err("下载的更新包不是 AppImage：请用系统包管理器更新（deb / pacman）".to_string());
     }
 
-    // 同目录 .new 临时文件 + rename：同文件系统内原子替换，运行中也能替换
-    let staging = self_path.with_extension("new");
-    if let Err(error) = std::fs::copy(new_file, &staging) {
+    // 同目录临时文件 + rename：同文件系统内原子替换，运行中也能替换。
+    // 名字带上 pid：两个实例/两次点更新同时跑时不会互相覆盖同一个蹲点文件。
+    let mut staging_name = self_path.file_name().unwrap_or_default().to_os_string();
+    staging_name.push(format!(".{}.new", std::process::id()));
+    let staging = self_path.with_file_name(staging_name);
+    let cleanup_staging = || {
         let _ = std::fs::remove_file(&staging);
+    };
+    if let Err(error) = std::fs::copy(new_file, &staging) {
+        cleanup_staging();
         return Err(format!("复制更新包失败: {error}"));
     }
     if let Err(error) = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)) {
-        let _ = std::fs::remove_file(&staging);
+        cleanup_staging();
         return Err(format!("设置可执行位失败: {error}"));
     }
-    std::fs::rename(&staging, &self_path).map_err(|e| format!("替换 AppImage 失败: {e}"))?;
+    if let Err(error) = std::fs::rename(&staging, &self_path) {
+        // rename 失败时临时文件会留在用户目录里（几百 MB），必须清掉。
+        cleanup_staging();
+        return Err(format!("替换 AppImage 失败: {error}"));
+    }
+    // 替换已经发生，不要再让退出兜底流程重复走一遍安装。
+    INSTALLER_SPAWNED.store(true, std::sync::atomic::Ordering::SeqCst);
     write_log_line(&format!(
         "[update] appimage replaced self={self_path:?} new={new_file:?} relaunch={relaunch}"
     ));
@@ -870,16 +888,24 @@ fn install_linux_update(file_path: &str, relaunch: bool, app: &AppHandle) -> Res
         // 等待有上限（30s）且退出后再补 0.3s：本进程若被 init 之前的父进程留着成为
         // 僵尸，`kill -0` 会一直成功，无上限就成了死循环；那段余量覆盖锁的释放。
         let pid = std::process::id();
+        // --open-about：重启后把「已更新到 0.2.x」摆到用户面前，否则用户只看到
+        // 应用闪了一下。APPDIR 必须去掉——它指向旧 AppImage 的挂载点，新进程
+        // 继承后会把资源解析到已卸载的目录。
         let script = format!(
             "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; \
-             sleep 0.3; exec \"$0\""
+             sleep 0.3; exec \"$0\" --open-about"
         );
-        match std::process::Command::new("sh")
+        let spawn = std::process::Command::new("sh")
             .arg("-c")
             .arg(script)
             .arg(&self_path)
-            .spawn()
-        {
+            .env_remove("APPDIR")
+            .env_remove("APPIMAGE")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match spawn {
             Ok(_) => write_log_line(&format!("[update] relaunch armed after pid={pid} exits")),
             Err(error) => write_log_line(&format!("[update] relaunch spawn failed: {error}")),
         }

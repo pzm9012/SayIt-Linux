@@ -18,10 +18,16 @@ use x11rb::rust_connection::RustConnection;
 
 use super::keymap;
 
-/// XInput2 的 XIAllMasterDevices / 主设备 ID。
-const XI_ALL_MASTER: u16 = 3;
-const XI_MASTER_KEYBOARD: u16 = 2;
-const XI_MASTER_POINTER: u16 = 1;
+/// XInput2 的 XIAllMasterDevices（协议固定值：XIAllDevices = 0、XIAllMasterDevices = 1）。
+///
+/// ⚠️ 主设备（Virtual Core Pointer / Keyboard）的 ID **不是**协议常量，Xorg 常见 2/3，
+/// 但必须连上后按 DeviceUse 查真值——之前把这三个值硬编码成 3/2/1，
+/// 结果 select_events 只订阅到主键盘、passive grab 全打到主指针上（BadDevice）。
+const XI_ALL_MASTER: u16 = 1;
+
+/// XIQueryDevice 失败时的兜底主设备 ID（Xorg 默认：VCK = 3，VCP = 2）。
+const DEFAULT_MASTER_KEYBOARD: u16 = 3;
+const DEFAULT_MASTER_POINTER: u16 = 2;
 
 /// 抓键时要订阅的设备事件（按下 + 抬起）。
 fn grab_key_event_mask() -> u32 {
@@ -53,6 +59,15 @@ pub struct X11Keymap {
     pub alt_mask: u32,
     pub super_mask: u32,
     pub shift_mask: u32,
+    /// CapsLock / NumLock 所在修饰家族的位。
+    ///
+    /// 它们落在哪个家族由服务器的 xkb 映射决定：常见 Lock(1<<1) / Mod2(1<<4)，
+    /// 但个别布局/变体把 NumLock 绑到 Mod1 或 Mod5。抓取变体与「raw 让位给设备
+    /// 事件」的判定都必须用实测位——硬编码 Mod2 的配置下，开 NumLock 时服务器
+    /// 的修饰状态带的是真实位，四个变体一个都命不中，热键整体失灵。
+    /// 探测不到（无该键 / 精简服务器）时退回协议约定的 Lock/Mod2 位。
+    pub caps_lock_mask: u32,
+    pub num_lock_mask: u32,
 }
 
 impl X11Keymap {
@@ -63,34 +78,48 @@ impl X11Keymap {
         if max < min {
             return Err("empty keycode range".to_string());
         }
-        let count = (max - min + 1) as u8;
-        let reply = conn
-            .get_keyboard_mapping(min, count)
-            .map_err(|e| format!("get_keyboard_mapping: {e}"))?
-            .reply()
-            .map_err(|e| format!("get_keyboard_mapping reply: {e}"))?;
-        let per = reply.keysyms_per_keycode as usize;
-        let mut vk_by_keycode = Vec::with_capacity(count as usize);
+        // 区间长度最大 256，但 GetKeyboardMapping 的 count 是 CARD8：一次最多 255 个，
+        // 需要分块取。以前写 `(max - min + 1) as u8`，正好 256 时溢出成 0，整表变空。
+        let count = u32::from(max) - u32::from(min) + 1;
+        let mut vk_by_keycode: Vec<Option<u32>> = Vec::with_capacity(count as usize);
+        // level 0 的 keysym（修饰键判定用），与 vk_by_keycode 同下标。
+        let mut level0_by_keycode: Vec<u32> = Vec::with_capacity(count as usize);
         let mut keycode_by_vk: HashMap<u32, u8> = HashMap::new();
-        for i in 0..count as usize {
-            let base = i * per;
-            // 键位表理论上够长，但服务端异常时越界切片会直接 panic 整个钩子线程。
-            let Some(symbols) = reply.keysyms.get(base..base + per) else { break };
-            // 取第一个能映射到 VK 的 keysym（level 0 优先，NoSymbol 时看后续 level）
-            let mut vk = None;
-            for sym in symbols {
-                if *sym == 0 {
-                    continue;
+        let mut fetched = 0_u32;
+        while fetched < count {
+            let chunk = (count - fetched).min(255) as u8;
+            let reply = conn
+                .get_keyboard_mapping((u32::from(min) + fetched) as u8, chunk)
+                .map_err(|e| format!("get_keyboard_mapping: {e}"))?
+                .reply()
+                .map_err(|e| format!("get_keyboard_mapping reply: {e}"))?;
+            // 每块用**自己**报告的 keysyms_per_keycode 切分。把多块拼成一个扁平
+            // Vec 再拿最后一块的 per 去切，块间不一致时会整体错位（256 键码的
+            // 服务器正好分两块）。
+            let per = reply.keysyms_per_keycode as usize;
+            for i in 0..usize::from(chunk) {
+                let base = i * per;
+                // 键位表理论上够长，但服务端异常时越界切片会直接 panic 整个钩子线程。
+                let Some(symbols) = reply.keysyms.get(base..base + per) else { break };
+                // 取第一个能映射到 VK 的 keysym（level 0 优先，NoSymbol 时看后续 level）
+                let mut vk = None;
+                for sym in symbols {
+                    if *sym == 0 {
+                        continue;
+                    }
+                    if let Some(mapped) = keymap::vk_for_keysym(*sym) {
+                        vk = Some(mapped);
+                        break;
+                    }
                 }
-                if let Some(mapped) = keymap::vk_for_keysym(*sym) {
-                    vk = Some(mapped);
-                    break;
+                let keycode = min + (fetched as usize + i) as u8;
+                if let Some(vk) = vk {
+                    keycode_by_vk.entry(vk).or_insert(keycode);
                 }
+                vk_by_keycode.push(vk);
+                level0_by_keycode.push(symbols.first().copied().unwrap_or(0));
             }
-            if let Some(vk) = vk {
-                keycode_by_vk.entry(vk).or_insert(min + i as u8);
-            }
-            vk_by_keycode.push(vk);
+            fetched += u32::from(chunk);
         }
 
         // 修饰键映射：modmap 每行是一个修饰位对应的 keycode 列表
@@ -100,22 +129,26 @@ impl X11Keymap {
             .reply()
             .map_err(|e| format!("get_modifier_mapping reply: {e}"))?;
         let keycodes = &modmap.keycodes;
-        let per_mod = (keycodes.len() / 8).max(1);
+        // 服务端给的是「每个修饰键家族的 keycode 数」，按它切行；以前按 len/8 猜，
+        // 遇到空/过短的 modmap 会越界 panic（Xvfb、精简 XWayland 都可能这样）。
+        let per_mod = usize::from(modmap.keycodes_per_modifier());
         let mut masks = [0_u32; 8]; // [Shift, Lock, Control, Mod1, Mod2, Mod3, Mod4, Mod5]
         for family in 0..8 {
             for i in 0..per_mod {
-                let keycode = keycodes[family * per_mod + i];
+                let Some(&keycode) = keycodes.get(family * per_mod + i) else { continue };
                 if keycode < min || keycode > max {
                     continue;
                 }
-                let base = (keycode - min) as usize * per;
                 // 只看 level 0：修饰键的高 level 常是 Meta_L/ISO_Level3_Shift 之类，
                 // 遍历全部 level 会把 Alt 键的 level-1 `Meta_L` 归进 super_mask，
                 // 于是按 Alt 同时上报 Alt+Super。
-                let Some(level0) = reply.keysyms.get(base).copied() else { continue };
+                let Some(level0) = level0_by_keycode.get((keycode - min) as usize).copied() else {
+                    continue;
+                };
                 let (is_control, is_alt, is_super, is_shift) = match level0 {
                     keymap::keysym::CONTROL_L | keymap::keysym::CONTROL_R => (true, false, false, false),
-                    keymap::keysym::ALT_L | keymap::keysym::ALT_R => (false, true, false, false),
+                    keymap::keysym::ALT_L | keymap::keysym::ALT_R
+                    | keymap::keysym::ISO_LEVEL3_SHIFT => (false, true, false, false),
                     keymap::keysym::SUPER_L | keymap::keysym::SUPER_R
                     | keymap::keysym::META_L | keymap::keysym::META_R => (false, false, true, false),
                     keymap::keysym::SHIFT_L | keymap::keysym::SHIFT_R => (false, false, false, true),
@@ -136,6 +169,21 @@ impl X11Keymap {
                 }
             }
         }
+        let (detected_caps, detected_num) =
+            detect_lock_family_bits(keycodes, per_mod, min, &level0_by_keycode);
+        // 探测不到时退回协议约定（Lock=1<<1 / Mod2=1<<4）：多出来的变体无害——
+        // 没有键绑定在那个家族上，服务器的修饰状态就永远不会置位；漏掉真实位
+        // 才是致命的。
+        let caps_lock_mask = if detected_caps != 0 {
+            detected_caps
+        } else {
+            u32::from(ModMask::LOCK)
+        };
+        let num_lock_mask = if detected_num != 0 {
+            detected_num
+        } else {
+            u32::from(ModMask::M2)
+        };
         Ok(Self {
             vk_by_keycode,
             keycode_by_vk,
@@ -144,7 +192,14 @@ impl X11Keymap {
             alt_mask: masks[3],
             super_mask: masks[6],
             shift_mask: masks[0],
+            caps_lock_mask,
+            num_lock_mask,
         })
+    }
+
+    /// CapsLock / NumLock 位合并（`grab_mask_matches` 判定用）。
+    pub fn lock_bits(&self) -> u32 {
+        self.caps_lock_mask | self.num_lock_mask
     }
 
     pub fn vk_for_keycode(&self, keycode: u16) -> Option<u32> {
@@ -185,18 +240,74 @@ pub struct X11Client {
     conn: RustConnection,
     pub keymap: X11Keymap,
     root: u32,
+    /// 主键盘 / 主指针的**真实**设备 ID（XIQueryDevice 解析，失败才用 Xorg 默认值）。
+    master_keyboard_id: u16,
+    master_pointer_id: u16,
+}
+
+/// 解析主键盘 / 主指针的设备 ID。
+///
+/// `XIAllMasterDevices` 只是集合 ID，**不能**直接当设备 ID 传给 grab/query_pointer；
+/// 而 2/3 只是 Xorg 的默认编排，多主设备（如额外接一把键盘）时并不成立。
+fn master_device_ids(conn: &RustConnection) -> (u16, u16) {
+    let mut keyboard = DEFAULT_MASTER_KEYBOARD;
+    let mut pointer = DEFAULT_MASTER_POINTER;
+    // XI2 规定先协商版本再发其它 XInput 请求；不先 QueryVersion 的话，
+    // 严格实现的服务端会直接拒绝 XIQueryDevice（结果只剩兜底 ID）。
+    let _ = conn
+        .xinput_xi_query_version(2, 2)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok());
+    let reply = conn
+        .xinput_xi_query_device(XI_ALL_MASTER)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok());
+    if let Some(reply) = reply {
+        for info in reply.infos {
+            if info.type_ == xinput::DeviceType::MASTER_KEYBOARD {
+                keyboard = info.deviceid;
+            } else if info.type_ == xinput::DeviceType::MASTER_POINTER {
+                pointer = info.deviceid;
+            }
+        }
+    }
+    (keyboard, pointer)
 }
 
 impl X11Client {
     pub fn connect() -> Result<Self, String> {
-        let conn = RustConnection::connect(None).map_err(|e| format!("X11 connect: {e:?}"))?.0;
-        let root = conn.setup().roots[0].root;
+        let (conn, screen_num) = RustConnection::connect(None).map_err(|e| format!("X11 connect: {e:?}"))?;
+        // 多屏（DISPLAY=:0.1）时不能硬取 roots[0]：根窗口、grab、指针坐标全都会错屏。
+        let root = conn
+            .setup()
+            .roots
+            .get(screen_num)
+            .ok_or_else(|| format!("X11 screen {screen_num} not found"))?
+            .root;
         let keymap = X11Keymap::load(&conn)?;
-        Ok(Self { conn, keymap, root })
+        let (master_keyboard_id, master_pointer_id) = master_device_ids(&conn);
+        Ok(Self { conn, keymap, root, master_keyboard_id, master_pointer_id })
     }
 
     pub fn root(&self) -> u32 {
         self.root
+    }
+
+    /// 重新读取键位表（`MappingNotify`：setxkbmap / 布局切换后 keycode→VK 变了）。
+    /// 返回 false 表示读取失败（连接已断），调用方应放弃重抓。
+    pub fn reload_keymap(&mut self) -> bool {
+        match X11Keymap::load(&self.conn) {
+            Ok(keymap) => {
+                self.keymap = keymap;
+                true
+            }
+            Err(error) => {
+                crate::commands::system::write_log_line(&format!(
+                    "[x11-hook] reload keymap failed: {error}"
+                ));
+                false
+            }
+        }
     }
 
     pub fn conn(&self) -> &RustConnection {
@@ -240,63 +351,109 @@ impl X11Client {
         let Some(keycode) = self.keymap.keycode_for_vk(vk) else {
             return true; // 键位表里没有的 VK 不需要抓（视为成功，避免误报）
         };
+        let mut succeeded = Vec::new();
         let mut ok = true;
-        for mask in lock_variant_masks(modifiers) {
-            let cookie = self.conn.xinput_xi_passive_grab_device(
-                x11rb::CURRENT_TIME,
-                self.root,
-                x11rb::NONE as u32,
-                keycode as u32,
-                XI_MASTER_KEYBOARD,
-                GrabType::KEYCODE,
-                if sync_grab { GrabMode22::SYNC } else { GrabMode22::ASYNC },
-                XprotoGrabMode::ASYNC,
-                GrabOwner::from(false), // owner_events=false：我们窗口里的按键交给 WebView
-                &[grab_key_event_mask()],
-                &[mask],
-            );
-            match cookie.ok().and_then(|c| c.reply().ok()) {
-                Some(info) => {
-                    for status in &info.modifiers {
-                        if status.status != xproto::GrabStatus::SUCCESS {
-                            ok = false;
-                        }
-                    }
-                }
-                None => {
-                    crate::commands::system::write_log_line(&format!(
-                        "[x11-hook] grab_key vk=0x{vk:X} mask=0x{mask:X} failed"
-                    ));
-                    ok = false;
-                }
+        for mask in lock_variant_masks(
+            modifiers,
+            self.keymap.caps_lock_mask,
+            self.keymap.num_lock_mask,
+        ) {
+            if self.grab_key_mask(keycode, mask, sync_grab) {
+                succeeded.push(mask);
+            } else {
+                ok = false;
             }
+        }
+        if !ok {
+            // 部分成功必须回滚：残留的抓取照样把事件送到我们这里，与 raw 事件
+            // 形成双触发，而调用方因为返回 false 又不会把它记进 grabbed_keys。
+            for mask in succeeded {
+                self.ungrab_key_mask(keycode, mask);
+            }
+            let _ = self.conn.flush();
         }
         ok
     }
 
-    /// 抓鼠标按键（VK 0x04/0x05/0x06 → X button 2/8/9）。
-    pub fn grab_button(&self, vk: u32, sync_grab: bool) -> bool {
-        let Some(button) = button_for_mouse_vk(vk) else {
-            return true;
-        };
+    fn grab_key_mask(&self, keycode: u8, mask: u32, sync_grab: bool) -> bool {
         let cookie = self.conn.xinput_xi_passive_grab_device(
             x11rb::CURRENT_TIME,
             self.root,
             x11rb::NONE as u32,
-            button as u32,
-            XI_MASTER_POINTER,
-            GrabType::BUTTON,
+            keycode as u32,
+            self.master_keyboard_id,
+            GrabType::KEYCODE,
             if sync_grab { GrabMode22::SYNC } else { GrabMode22::ASYNC },
             XprotoGrabMode::ASYNC,
+            // owner_events=false：事件一律按抓取窗口（root）投递。SayIt 的 WebView
+            // 是 GTK 另一条 X 连接创建的，本来就不算「本客户端的窗口」，两种取值
+            // 都免不了抓；自有窗口内按 Esc/Ctrl+C 由前台 pid 校验兜底（Esc 用来取消
+            // 录音本身也是合理的）。
             GrabOwner::from(false),
-            &[grab_button_event_mask()],
-            &[0],
+            &[grab_key_event_mask()],
+            &[mask],
         );
         match cookie.ok().and_then(|c| c.reply().ok()) {
             Some(info) => info.modifiers.iter().all(|s| s.status == xproto::GrabStatus::SUCCESS),
             None => {
                 crate::commands::system::write_log_line(&format!(
-                    "[x11-hook] grab_button vk=0x{vk:X} failed"
+                    "[x11-hook] grab_key keycode={keycode} mask=0x{mask:X} failed"
+                ));
+                false
+            }
+        }
+    }
+
+    /// 抓鼠标按键（VK 0x04/0x05/0x06 → X button 2/8/9）。
+    ///
+    /// 按钮抓取的掩码同样是「修饰位组合」：CapsLock/NumLock 置位时不遍历 4 个变体，
+    /// X Server 就不会在那些状态下触发抓取，而 raw 事件又因为 holds_button 判定为
+    /// 「已抓取」被丢弃 —— 开 NumLock 后鼠标热键会彻底无响应。
+    pub fn grab_button(&self, vk: u32, sync_grab: bool) -> bool {
+        let Some(button) = button_for_mouse_vk(vk) else {
+            return true;
+        };
+        let mut succeeded = Vec::new();
+        let mut ok = true;
+        for mask in lock_variant_masks(
+            0,
+            self.keymap.caps_lock_mask,
+            self.keymap.num_lock_mask,
+        ) {
+            if self.grab_button_mask(button, mask, sync_grab) {
+                succeeded.push(mask);
+            } else {
+                ok = false;
+            }
+        }
+        if !ok {
+            for mask in succeeded {
+                self.ungrab_button_mask(button, mask);
+            }
+            let _ = self.conn.flush();
+        }
+        ok
+    }
+
+    fn grab_button_mask(&self, button: u8, mask: u32, sync_grab: bool) -> bool {
+        let cookie = self.conn.xinput_xi_passive_grab_device(
+            x11rb::CURRENT_TIME,
+            self.root,
+            x11rb::NONE as u32,
+            button as u32,
+            self.master_pointer_id,
+            GrabType::BUTTON,
+            if sync_grab { GrabMode22::SYNC } else { GrabMode22::ASYNC },
+            XprotoGrabMode::ASYNC,
+            GrabOwner::from(false),
+            &[grab_button_event_mask()],
+            &[mask],
+        );
+        match cookie.ok().and_then(|c| c.reply().ok()) {
+            Some(info) => info.modifiers.iter().all(|s| s.status == xproto::GrabStatus::SUCCESS),
+            None => {
+                crate::commands::system::write_log_line(&format!(
+                    "[x11-hook] grab_button button={button} mask=0x{mask:X} failed"
                 ));
                 false
             }
@@ -305,14 +462,12 @@ impl X11Client {
 
     pub fn ungrab_key(&self, vk: u32, modifiers: u32) {
         if let Some(keycode) = self.keymap.keycode_for_vk(vk) {
-            for mask in lock_variant_masks(modifiers) {
-                let _ = self.conn.xinput_xi_passive_ungrab_device(
-                    self.root,
-                    keycode as u32,
-                    XI_MASTER_KEYBOARD,
-                    GrabType::KEYCODE,
-                    &[mask],
-                );
+            for mask in lock_variant_masks(
+            modifiers,
+            self.keymap.caps_lock_mask,
+            self.keymap.num_lock_mask,
+        ) {
+                self.ungrab_key_mask(keycode, mask);
             }
             // ungrab 没有 reply，请求会留在 x11rb 写缓冲里；poll_for_event()
             // 不会自动刷新，不 flush 的话抓取迟迟不解除。
@@ -320,17 +475,38 @@ impl X11Client {
         }
     }
 
+    fn ungrab_key_mask(&self, keycode: u8, mask: u32) {
+        let _ = self.conn.xinput_xi_passive_ungrab_device(
+            self.root,
+            keycode as u32,
+            self.master_keyboard_id,
+            GrabType::KEYCODE,
+            &[mask],
+        );
+    }
+
     pub fn ungrab_button(&self, vk: u32) {
         if let Some(button) = button_for_mouse_vk(vk) {
-            let _ = self.conn.xinput_xi_passive_ungrab_device(
-                self.root,
-                button as u32,
-                XI_MASTER_POINTER,
-                GrabType::BUTTON,
-                &[0],
-            );
+            // 与 grab_button 对称：4 个锁定位变体都要解抓，否则 NumLock 状态一换就漏。
+            for mask in lock_variant_masks(
+            0,
+            self.keymap.caps_lock_mask,
+            self.keymap.num_lock_mask,
+        ) {
+                self.ungrab_button_mask(button, mask);
+            }
             let _ = self.conn.flush();
         }
+    }
+
+    fn ungrab_button_mask(&self, button: u8, mask: u32) {
+        let _ = self.conn.xinput_xi_passive_ungrab_device(
+            self.root,
+            button as u32,
+            self.master_pointer_id,
+            GrabType::BUTTON,
+            &[mask],
+        );
     }
 
     /// 同步抓取被触发后决定键盘事件去向：吞掉 = `ASYNC_DEVICE`；放行 = `REPLAY_DEVICE`
@@ -343,7 +519,7 @@ impl X11Client {
         };
         let _ = self
             .conn
-            .xinput_xi_allow_events(x11rb::CURRENT_TIME, XI_MASTER_KEYBOARD, mode, 0, self.root);
+            .xinput_xi_allow_events(x11rb::CURRENT_TIME, self.master_keyboard_id, mode, 0, self.root);
         // 同步抓取（SYNC）触发后 X Server 会冻结设备等这一条；它没有 reply，
         // 必须主动 flush，否则键盘一直冻着（表现为输入假死）。
         let _ = self.conn.flush();
@@ -358,7 +534,7 @@ impl X11Client {
         };
         let _ = self
             .conn
-            .xinput_xi_allow_events(x11rb::CURRENT_TIME, XI_MASTER_POINTER, mode, 0, self.root);
+            .xinput_xi_allow_events(x11rb::CURRENT_TIME, self.master_pointer_id, mode, 0, self.root);
         // 同 allow_key_event：无 reply，必须 flush 才能解除指针冻结。
         let _ = self.conn.flush();
     }
@@ -416,7 +592,7 @@ impl X11Client {
     /// 鼠标按钮位图（XIQueryPointer 的 buttons 字段，bit i = 按钮 i+1）。
     fn pointer_buttons(&self) -> Vec<u32> {
         self.conn
-            .xinput_xi_query_pointer(self.root, XI_MASTER_POINTER)
+            .xinput_xi_query_pointer(self.root, self.master_pointer_id)
             .ok()
             .and_then(|c| c.reply().ok())
             .map(|reply| reply.buttons)
@@ -427,7 +603,7 @@ impl X11Client {
     pub fn pointer_position(&self) -> Option<(i32, i32)> {
         let reply = self
             .conn
-            .xinput_xi_query_pointer(self.root, XI_MASTER_POINTER)
+            .xinput_xi_query_pointer(self.root, self.master_pointer_id)
             .ok()?
             .reply()
             .ok()?;
@@ -577,21 +753,64 @@ impl X11Client {
     }
 }
 
-/// XGrabKey 的经典处理：把 CapsLock/NumLock 组合也算进来，否则大写锁定打开时抓不到键。
-fn lock_variant_masks(mask: u32) -> Vec<u32> {
-    let lock = u32::from(ModMask::LOCK);
-    let num = u32::from(ModMask::M2);
-    vec![mask, mask | lock, mask | num, mask | lock | num]
+/// 从 modmap（每家族的 keycode 列表）+ 每键 level-0 keysym，找出 CapsLock /
+/// NumLock 各自落在哪个修饰家族。
+///
+/// NumLock 的位置由 xkb 决定：常见 Mod2，个别布局/变体绑到 Mod1 或 Mod5。
+/// 纯函数（`load` 需要 X 连接测不了），headless 单测用假数据覆盖。
+fn detect_lock_family_bits(
+    keycodes: &[u8],
+    per_mod: usize,
+    min: u8,
+    level0_by_keycode: &[u32],
+) -> (u32, u32) {
+    let mut caps = 0_u32;
+    let mut num = 0_u32;
+    for family in 0..8_usize {
+        for i in 0..per_mod {
+            let Some(&keycode) = keycodes.get(family * per_mod + i) else { continue };
+            if keycode < min {
+                continue;
+            }
+            let Some(&level0) = level0_by_keycode.get(usize::from(keycode - min)) else {
+                continue;
+            };
+            match level0 {
+                keymap::keysym::CAPS_LOCK => caps |= 1 << family,
+                keymap::keysym::NUM_LOCK => num |= 1 << family,
+                _ => {}
+            }
+        }
+    }
+    (caps, num)
+}
+
+/// XGrabKey 的经典处理：把 CapsLock/NumLock 的四种组合都抓上，否则锁定键打开时
+/// passive grab 的修饰状态对不上、一个变体都不命中。
+///
+/// 两个锁定位都来自键位表实测（[`X11Keymap::caps_lock_mask`] /
+/// [`X11Keymap::num_lock_mask`]）——硬编码 Lock/Mod2 在「NumLock 绑到别处」的
+/// 配置下会漏抓真实位。
+fn lock_variant_masks(mask: u32, caps_lock: u32, num_lock: u32) -> Vec<u32> {
+    vec![
+        mask,
+        mask | caps_lock,
+        mask | num_lock,
+        mask | caps_lock | num_lock,
+    ]
 }
 
 /// 抓取用的修饰位与实际按下的修饰位是否等价（忽略 CapsLock/NumLock 这类锁定位）。
 ///
 /// 用来判断「这次按键会不会命中 passive grab」：命中则由设备事件驱动状态机，
 /// 没命中（如带额外修饰键、或锁定键状态不同）就必须继续走 raw 事件。
-pub fn grab_mask_matches(grab_mask: u32, pressed_mask: u32) -> bool {
-    // LockMask = 1<<1，Mod2Mask = 1<<4（NumLock）；ModMask 的 From 不是 const fn。
-    const LOCK_BITS: u32 = (1 << 1) | (1 << 4);
-    (grab_mask & !LOCK_BITS) == (pressed_mask & !LOCK_BITS)
+///
+/// `lock_bits` 是键位表实测的锁定键位（见 [`detect_lock_family_bits`]）。
+/// 注：若某锁定键与真实修饰键共享家族（如 NumLock 绑到 Alt 所在的 Mod1），
+/// 服务器本身也无法区分两者——passive grab 按家族位触发，这种配置对任何
+/// X11 客户端都是先天歧义，此处与服务器保持同一口径即可。
+pub fn grab_mask_matches(grab_mask: u32, pressed_mask: u32, lock_bits: u32) -> bool {
+    (grab_mask & !lock_bits) == (pressed_mask & !lock_bits)
 }
 
 /// 从修饰键物理状态构造 X 修饰位掩码（raw 事件不带 mods，需要自己算）。
@@ -680,6 +899,11 @@ pub fn modifier_flags_from_states(states: &[bool]) -> u32 {
 static SHARED_CLIENT: once_cell::sync::Lazy<Mutex<Option<X11Client>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(None));
 
+/// 作废共享连接（X 断线 / 会话注销后，旧连接上的一切查询都会失败）。
+pub fn reset_shared_client() {
+    *SHARED_CLIENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 /// 在共享连接上执行闭包；连接不可用（无 X server）时返回 None。
 pub fn with_shared_client<T>(f: impl FnOnce(&X11Client) -> T) -> Option<T> {
     let mut guard = SHARED_CLIENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -701,28 +925,96 @@ pub fn shared_is_physically_down(vk: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::grab_mask_matches;
+    use super::{detect_lock_family_bits, grab_mask_matches, lock_variant_masks};
 
     /// raw 事件让位给设备事件的判据：只看真实修饰键，锁定位（CapsLock/NumLock）不算。
+    /// 锁定位用协议约定值（Lock=1<<1、Mod2=1<<4），即标准 Xorg 布局探测出来的结果。
     #[test]
     fn grab_mask_match_ignores_lock_bits() {
         const SHIFT: u32 = 1 << 0;
         const LOCK: u32 = 1 << 1;
         const CONTROL: u32 = 1 << 2;
         const MOD2: u32 = 1 << 4;
+        const LOCK_BITS: u32 = LOCK | MOD2;
 
         // 无修饰抓取：裸按命中；带 CapsLock/NumLock 仍命中
-        assert!(grab_mask_matches(0, 0));
-        assert!(grab_mask_matches(0, LOCK));
-        assert!(grab_mask_matches(0, LOCK | MOD2));
+        assert!(grab_mask_matches(0, 0, LOCK_BITS));
+        assert!(grab_mask_matches(0, LOCK, LOCK_BITS));
+        assert!(grab_mask_matches(0, LOCK | MOD2, LOCK_BITS));
         // 带真实修饰键不命中——Ctrl+Esc 必须继续走 raw，否则按键会彻底消失
-        assert!(!grab_mask_matches(0, CONTROL));
-        assert!(!grab_mask_matches(0, SHIFT));
+        assert!(!grab_mask_matches(0, CONTROL, LOCK_BITS));
+        assert!(!grab_mask_matches(0, SHIFT, LOCK_BITS));
 
         // Ctrl+K 的抓取：Ctrl 按下命中，Ctrl+Shift 不命中
-        assert!(grab_mask_matches(CONTROL, CONTROL));
-        assert!(grab_mask_matches(CONTROL, CONTROL | LOCK));
-        assert!(!grab_mask_matches(CONTROL, CONTROL | SHIFT));
-        assert!(!grab_mask_matches(CONTROL, 0));
+        assert!(grab_mask_matches(CONTROL, CONTROL, LOCK_BITS));
+        assert!(grab_mask_matches(CONTROL, CONTROL | LOCK, LOCK_BITS));
+        assert!(!grab_mask_matches(CONTROL, CONTROL | SHIFT, LOCK_BITS));
+        assert!(!grab_mask_matches(CONTROL, 0, LOCK_BITS));
+    }
+
+    /// 抓取掩码必须覆盖 CapsLock/NumLock 四种组合：只抓 mask 本身的话，开 NumLock
+    /// 后同一个键命不中抓取（热键彻底失效），而 raw 又因 holds_* 判定「已抓取」被丢弃。
+    #[test]
+    fn lock_variants_cover_caps_and_num_lock() {
+        const LOCK: u32 = 1 << 1;
+        const MOD2: u32 = 1 << 4;
+
+        let variants = lock_variant_masks(0, LOCK, MOD2);
+        assert_eq!(variants, vec![0, LOCK, MOD2, LOCK | MOD2]);
+
+        let with_control = lock_variant_masks(1 << 2, LOCK, MOD2);
+        assert_eq!(with_control.len(), 4);
+        assert!(with_control.contains(&(1 << 2)));
+        assert!(with_control.contains(&((1 << 2) | LOCK | MOD2)));
+    }
+
+    /// NumLock 绑到 Mod1（1<<3）的怪配置：变体与匹配都必须用**实测位**。
+    /// 硬编码 Mod2 时，四个变体没有一个覆盖服务器真实修饰状态，开 NumLock 后
+    /// 热键整体失灵——正是本项修复的目标场景。
+    #[test]
+    fn grab_variants_follow_actual_lock_bits() {
+        const CAPS: u32 = 1 << 1;
+        const NUM_ON_MOD1: u32 = 1 << 3;
+        const LOCK_BITS: u32 = CAPS | NUM_ON_MOD1;
+
+        // 变体按真实位枚举，不含硬编码的 Mod2
+        assert_eq!(
+            lock_variant_masks(0, CAPS, NUM_ON_MOD1),
+            vec![0, CAPS, NUM_ON_MOD1, CAPS | NUM_ON_MOD1]
+        );
+
+        // 抓取变体含真实 NumLock 位 → 裸按命中（服务器状态下 NumLock 置位）
+        assert!(grab_mask_matches(NUM_ON_MOD1, 0, LOCK_BITS));
+        assert!(grab_mask_matches(0, NUM_ON_MOD1, LOCK_BITS));
+        // 硬编码的 Mod2（1<<4）在这种配置下是别的修饰键，不能再被忽略
+        assert!(!grab_mask_matches(1 << 4, 0, LOCK_BITS));
+        // 真实修饰键的比对不受影响
+        assert!(!grab_mask_matches(0, 1 << 2, LOCK_BITS));
+    }
+
+    /// modmap 探测：CapsLock/NumLock 的家族位从服务器的修饰映射读出，
+    /// 家族、越界、缺键都能安全跳过。
+    #[test]
+    fn lock_family_bits_detected_from_modmap() {
+        // min=8，每家族 2 个 keycode；family1 放 CapsLock，family3（Mod1）放 NumLock。
+        let min = 8_u8;
+        let per_mod = 2_usize;
+        let mut level0 = vec![0_u32; 300];
+        level0[usize::from(20 - min)] = super::keymap::keysym::CAPS_LOCK;
+        level0[usize::from(30 - min)] = super::keymap::keysym::NUM_LOCK;
+        let mut keycodes = vec![0_u8; 16];
+        keycodes[1 * per_mod] = 20;
+        keycodes[3 * per_mod + 1] = 30;
+
+        let (caps, num) = detect_lock_family_bits(&keycodes, per_mod, min, &level0);
+        assert_eq!(caps, 1 << 1); // CapsLock 在 Lock 家族
+        assert_eq!(num, 1 << 3); // NumLock 被绑到了 Mod1
+
+        // 空 modmap / 键码越界 / 无锁定键：全零（调用方退回协议约定位）
+        let empty = detect_lock_family_bits(&[], 0, min, &level0);
+        assert_eq!(empty, (0, 0));
+        let out_of_range = vec![255_u8; 16];
+        let none_found = detect_lock_family_bits(&out_of_range, 2, min, &level0);
+        assert_eq!(none_found, (0, 0));
     }
 }

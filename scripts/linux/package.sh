@@ -20,15 +20,41 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLIENT="$REPO_ROOT/client"
 LOCAL_BIN="$HOME/.local/bin"
-GH_PROXY="${GH_PROXY:-https://ghfast.top/}"
+# `-` 而不是 `:-`：显式 `GH_PROXY=` 表示「只直连」，不能被默认值覆盖。
+GH_PROXY="${GH_PROXY-https://ghfast.top/}"
+if [ -n "$GH_PROXY" ] && [ "${GH_PROXY%/}" = "$GH_PROXY" ]; then
+    GH_PROXY="$GH_PROXY/"
+fi
 
 say() { printf '\033[1m[package]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[package]\033[0m %s\n' "$*" >&2; }
+
+# 退出（含 Ctrl-C / 构建失败）时清掉半成品与临时目录，别把几百 MB 留在磁盘上。
+TMP_DIRS=()
+cleanup() {
+    local dir
+    for dir in "${TMP_DIRS[@]}"; do
+        rm -rf "$dir"
+    done
+    # 只清我们自己下载的目录：以前对整个 ~/.cache 做 `find -name '*.part' -delete`，
+    # 会把别的程序的半成品一起删掉；且缓存回退到仓库内时那个目录反而没清。
+    for dir in "${TAURI_CACHE:-}" "$REPO_ROOT/.cache-tauri"; do
+        if [ -n "$dir" ] && [ -d "$dir" ]; then
+            find "$dir" -maxdepth 3 -name '*.part' -type f -delete 2>/dev/null || true
+        fi
+    done
+}
+# 信号里显式退出：trap 函数返回后不退出的话，脚本会在信号处理后继续跑。
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 
 # 受限环境（沙箱/只读 HOME）兜底：缓存目录不可写时退到仓库内部，
 # tauri-bundler 的工具缓存与 cargo registry 都跟着走，构建仍能完成。
 CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}"
+# 先建再判：全新的 HOME（容器/CI）里 ~/.cache 还不存在，直接判 -w 会误报不可写。
+mkdir -p "$CACHE_BASE" 2>/dev/null || true
 if [ ! -w "$CACHE_BASE" ]; then
     export XDG_CACHE_HOME="$REPO_ROOT/.cache-tauri"
     mkdir -p "$XDG_CACHE_HOME"
@@ -52,31 +78,62 @@ else
 fi
 
 
+sha256_of() {
+    sha256sum "$1" | cut -d' ' -f1 | tr 'a-f' 'A-F'
+}
+
 download() { # url dest [sha256]
     local url="$1" dest="$2" sha="${3:-}" tmp="$2.part"
     mkdir -p "$(dirname "$dest")"
-    for prefix in "$GH_PROXY" "https://gh-proxy.com/" ""; do
+    # 显式 GH_PROXY= 时只直连；否则先代理再兜底镜像，最后直连。
+    local prefixes=()
+    if [ -n "$GH_PROXY" ]; then
+        prefixes=("$GH_PROXY" "https://gh-proxy.com/")
+    fi
+    prefixes+=("")
+    for prefix in "${prefixes[@]}"; do
         say "下载 ${prefix:+$prefix}${url#https://}"
         if curl -fsSL --connect-timeout 10 --max-time 300 "${prefix}${url}" -o "$tmp" \
             && [ "$(stat -c%s "$tmp")" -gt 1024 ]; then
             if [ -n "$sha" ]; then
                 local got
-                got="$(sha256sum "$tmp" | cut -d' ' -f1 | tr 'a-f' 'A-F')"
+                got="$(sha256_of "$tmp")"
                 if [ "$got" != "$sha" ]; then
-                    # 这三个工具和 runtime 都会被直接执行/打进产物，哈希不符一律拒收。
+                    # 这些工具和 runtime 会被直接执行/打进产物，哈希不符一律拒收。
                     warn "哈希不匹配，已丢弃：$url（期望 $sha，实际 $got）"
                     rm -f "$tmp"
                     continue
                 fi
             fi
             mv "$tmp" "$dest"
-            chmod +x "$dest"
             return 0
         fi
         rm -f "$tmp"
     done
     warn "下载失败：$url"
     return 1
+}
+
+# 确保目标文件存在且哈希正确；命中缓存也重算一次哈希。
+#
+# 以前缓存命中只看 `-x`/`-s`，被截断或换过的缓存会一直用下去——而这三个产物
+# 是构建期直接执行的（linuxdeploy / AppRun）或打进 AppImage 的 runtime。
+ensure_file() { # url dest sha256 [exec]
+    local url="$1" dest="$2" sha="$3" mode="${4:-}"
+    if [ -f "$dest" ] && [ "$(sha256_of "$dest")" = "$sha" ]; then
+        if [ -n "$mode" ]; then
+            chmod +x "$dest"
+        fi
+        return 0
+    fi
+    if [ -f "$dest" ]; then
+        warn "缓存文件哈希不符，重新下载：$dest"
+        rm -f "$dest"
+    fi
+    download "$url" "$dest" "$sha" || return 1
+    if [ -n "$mode" ]; then
+        chmod +x "$dest"
+    fi
 }
 
 # tauri 2.13 起 deb/rpm/pacman 都会 ship 一个 GStreamer 插件（asset:// 音视频），
@@ -103,16 +160,16 @@ RUNTIME_SHA256="617AA77314D57C8B8E4FAE9C3F0B35AF7B30D5529CB69E98F64F92510ED98A46
 
 prepare_gst_plugin() {
     local dest="$TAURI_CACHE/gstreamer-1.0/x86_64/libgsttauriasset.so"
-    if [ -f "$dest" ] && \
-       [ "$(sha256sum "$dest" | cut -d' ' -f1 | tr 'a-f' 'A-F')" = "$GST_SHA256" ]; then
-        return 0
-    fi
     say "预置 GStreamer 插件（asset:// 音视频所需）"
-    download "$GST_URL" "$dest" "$GST_SHA256"
+    ensure_file "$GST_URL" "$dest" "$GST_SHA256"
 }
 
 prepare_appimage_tools() {
     say "准备 AppImage 工具链（缓存 $TAURI_CACHE）"
+
+    # 先放开 $LOCAL_BIN：上一次运行装好的 patchelf 在那里，不先 export 就会
+    # `command -v` 查不到而每次重新下载解包。
+    export PATH="$LOCAL_BIN:$PATH"
 
     # patchelf：bundler 改 rpath 必需，发行版未必预装；装静态版到 ~/.local/bin。
     if ! command -v patchelf >/dev/null 2>&1; then
@@ -121,6 +178,7 @@ prepare_appimage_tools() {
         # "$LOCAL_BIN/bin" / share 会误删用户自己已有的同名目录。
         local tmp
         tmp="$(mktemp -d)"
+        TMP_DIRS+=("$tmp")
         if download "$PATCHELF_URL" "$tmp/patchelf.tar.gz" "$PATCHELF_SHA256" \
            && tar xzf "$tmp/patchelf.tar.gz" -C "$tmp" \
            && install -m 755 "$tmp/bin/patchelf" "$LOCAL_BIN/patchelf"; then
@@ -131,19 +189,14 @@ prepare_appimage_tools() {
             return 1
         fi
     fi
-    export PATH="$LOCAL_BIN:$PATH"
-
     # AppRun / linuxdeploy：tauri-bundler 各自的下载点（tools_directory = cache/tauri）。
-    [ -x "$TAURI_CACHE/AppRun-x86_64" ] || download \
-        "$APPRUN_URL" "$TAURI_CACHE/AppRun-x86_64" "$APPRUN_SHA256" || return 1
-    [ -x "$TAURI_CACHE/linuxdeploy-x86_64.AppImage" ] || download \
-        "$LINUXDEPLOY_URL" "$TAURI_CACHE/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY_SHA256" || return 1
+    ensure_file "$APPRUN_URL" "$TAURI_CACHE/AppRun-x86_64" "$APPRUN_SHA256" exec || return 1
+    ensure_file "$LINUXDEPLOY_URL" "$TAURI_CACHE/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY_SHA256" exec || return 1
 
     # type2 runtime：linuxdeploy-plugin-appimage 在打包阶段自行下载，失败时报
     # "Failed to download runtime: server returned status code 0"。用 LDAI_RUNTIME_FILE
     # 指向本地文件可完全绕过它（插件支持该环境变量）。
-    [ -s "$TAURI_CACHE/runtime-x86_64" ] || download \
-        "$RUNTIME_URL" "$TAURI_CACHE/runtime-x86_64" "$RUNTIME_SHA256" || return 1
+    ensure_file "$RUNTIME_URL" "$TAURI_CACHE/runtime-x86_64" "$RUNTIME_SHA256" exec || return 1
     export LDAI_RUNTIME_FILE="$TAURI_CACHE/runtime-x86_64"
     say "工具链就绪：patchelf=$(command -v patchelf) runtime=$LDAI_RUNTIME_FILE"
 }
@@ -171,18 +224,39 @@ build_pacman() {
     say "AUR 材料：$CLIENT/src-tauri/target/release/bundle/pacman/"
 }
 
-# Arch 包：用 tauri 生成的 PKGBUILD + 预编译归档跑 makepkg，一次得到 .pkg.tar.zst。
-build_arch() {
-    build_pacman
+# 用 tauri 已生成的 PKGBUILD + 预编译归档跑 makepkg，得到 .pkg.tar.zst。
+build_arch_from_bundle() {
     local dir="$CLIENT/src-tauri/target/release/bundle/pacman"
+    if [ ! -f "$dir/PKGBUILD" ]; then
+        warn "缺少 $dir/PKGBUILD：先跑 pacman 目标（tauri bundle 生成）"
+        return 1
+    fi
+    if ! command -v makepkg >/dev/null 2>&1; then
+        warn "找不到 makepkg（需要 Arch 系的 pacman 包管理器）"
+        return 1
+    fi
     # 受限沙箱（seccomp 拦 chown）下 cp -a 保留所有权会失败；正常桌面环境不需要。
     sed -i 's|cp -a "\$srcdir/data/\." "\$pkgdir/"|cp -a --no-preserve=ownership "$srcdir/data/." "$pkgdir/"|' "$dir/PKGBUILD"
     say "makepkg（$dir）"
     ( cd "$dir" && makepkg -f )
 }
 
+# Arch 包：先生成 AUR 材料，再跑 makepkg。
+build_arch() {
+    build_pacman
+    build_arch_from_bundle
+}
+
 # 源码编译版（仓库根 PKGBUILD）：给开发者/本地自用，或改造成 AUR 的 -git 包。
 build_arch_src() {
+    if ! command -v makepkg >/dev/null 2>&1; then
+        warn "找不到 makepkg（需要 Arch 系的 pacman 包管理器）"
+        return 1
+    fi
+    if [ ! -f "$REPO_ROOT/PKGBUILD" ]; then
+        warn "仓库根缺少 PKGBUILD"
+        return 1
+    fi
     say "构建 Arch 包（仓库根 PKGBUILD，源码编译）"
     ( cd "$REPO_ROOT" && makepkg -f )
 }
@@ -218,8 +292,10 @@ for target in "${TARGETS[@]}"; do
             build_addon
             prepare_appimage_tools
             prepare_gst_plugin
-            build_tauri appimage,deb,rpm
-            build_arch
+            # 四种 bundle 一次 cargo build 出齐：pacman 以前由 build_arch 单独再编一次，
+            # rpm+deb+AppImage+pacman 的 all 要跑两遍完整 release 构建。
+            build_tauri appimage,deb,rpm,pacman
+            build_arch_from_bundle
             ;;
         *)
             warn "未知目标：$target（可用：deb rpm pacman appimage arch arch-src all）"

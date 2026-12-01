@@ -32,6 +32,11 @@ static SAVED_MUTE_STATE: Lazy<Mutex<Option<bool>>> = Lazy::new(|| Mutex::new(Non
 static SAVED_OUTPUT_STATE: Lazy<Mutex<Option<crate::platform::macos::audio::SavedOutputState>>> =
     Lazy::new(|| Mutex::new(None));
 
+/// Linux：静音代数。restore 递增；mute 在写入前发现代数变了，就立刻把自己
+/// 刚静音的设备还原，避免「restore 先跑完、mute 后落库」导致扬声器永久静音。
+#[cfg(target_os = "linux")]
+static MUTE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Linux：静音前默认输出设备的静音状态（wpctl/pactl）。None = 当前不在我们施加的静音中。
 #[cfg(target_os = "linux")]
 static SAVED_OUTPUT_STATE: Lazy<Mutex<Option<crate::platform::linux::audio::SavedOutputState>>> =
@@ -124,14 +129,32 @@ pub fn mute_system_output() -> Result<bool, String> {
     }
     #[cfg(target_os = "linux")]
     {
-        let mut saved = SAVED_OUTPUT_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // 仅在首次静音时保存原状态，避免重复调用覆盖真实原值
-        if saved.is_some() {
+        // 先查已保存状态再放锁：mute_default_output 会跑 wpctl/pactl 子进程，
+        // 持锁执行会把这期间所有 restore/查询调用一起堵住（录音起停时可达秒级）。
+        if SAVED_OUTPUT_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some() {
             return Ok(true);
         }
+        let generation = MUTE_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
         let state = crate::platform::linux::audio::mute_default_output()?;
-        crate::commands::system::write_log_line(&format!("[RUST] [audio_mute] muted output (saved={:?})", state));
-        *saved = Some(state);
+        let mut saved = SAVED_OUTPUT_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if MUTE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
+            // 静音期间有人调过 restore（例如录音已结束/退出清理）：它当时读到的
+            // 是「没在静音」，什么也没恢复。这里必须自己把设备放回去。
+            drop(saved);
+            let restored = crate::platform::linux::audio::restore_output(&state);
+            crate::commands::system::write_log_line(&format!(
+                "[RUST] [audio_mute] restore raced with mute; output restored={restored}"
+            ));
+            return Ok(false);
+        }
+        // 两个线程同时进来时只保留先写入的那份（后者的 muted 值可能已被前者改过）。
+        if saved.is_none() {
+            crate::commands::system::write_log_line(&format!(
+                "[RUST] [audio_mute] muted output (saved={:?})",
+                state
+            ));
+            *saved = Some(state);
+        }
         Ok(true)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -181,10 +204,11 @@ pub fn restore_system_output() -> Result<bool, String> {
     }
     #[cfg(target_os = "linux")]
     {
+        MUTE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let saved = SAVED_OUTPUT_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         match saved {
             Some(state) => {
-                let restored = crate::platform::linux::audio::restore_output(state);
+                let restored = crate::platform::linux::audio::restore_output(&state);
                 crate::commands::system::write_log_line(&format!(
                     "[RUST] [audio_mute] restored output (restored={} saved={:?})",
                     restored, state

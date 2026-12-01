@@ -13,7 +13,10 @@
           "/usr/share/fcitx5/addon/sayit.conf": "../../addons/fcitx5-sayit/build/sayit.conf"
         },
         "postInstallScript": "linux/postinst.sh",
-        "postRemoveScript": "linux/postrm.sh"
+        "postRemoveScript": "linux/postrm.sh",
+        "recommends": [
+          "fcitx5"
+        ]
       },
       "rpm": {
         "recommends": [
@@ -31,8 +34,13 @@
           "/usr/lib/fcitx5/libfcitx5sayit.so": "../../addons/fcitx5-sayit/build/libfcitx5sayit.so",
           "/usr/share/fcitx5/addon/sayit.conf": "../../addons/fcitx5-sayit/build/sayit.conf"
         },
-        "install": "../../sayit.install"
+        "install": "../../sayit.install",
+        "optdepends": [
+          "fcitx5: Wayland 原生上屏 / 流式预编辑（fcitx5-sayit 桥接插件随包安装）",
+          "xdg-desktop-portal-kde: Wayland 全局快捷键（Portal GlobalShortcuts）"
+        ]
       }
-    }
+    },
+    "homepage": "https://github.com/pzm9012/SayIt-Linux"
   }
 }

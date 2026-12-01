@@ -17,12 +17,21 @@ pkgver=0.2.6
 pkgrel=1
 pkgdesc="SayIt - 随口说，出色写。语音输入，AI 润色"
 arch=('x86_64')
-url="https://github.com/crosswk/SayIt"
-license=('AGPL-3.0')
+url="https://github.com/pzm9012/SayIt-Linux"
+# SPDX 标识（AGPL-3.0 是已弃用的写法；本项目按「仅 v3」发布）。
+license=('AGPL-3.0-only')
+# 构建脚本自己 unset 了 RUSTFLAGS/CFLAGS，makepkg 的 lto 只会污染链接参数。
+options=('!lto' '!debug')
 # fcitx5 不设为硬依赖：没装也能运行（Wayland 上只是上屏降级为「复制到剪贴板」），
 # 与 deb 包的依赖列表保持对称。
-depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator')
-makedepends=('rust' 'nodejs' 'npm' 'cmake' 'pkgconf')
+# 与 tauri pacman bundle 产出的 say-it-bin（AUR 二进制包）互斥：两者装的是
+# 同一套 /usr/lib/sayit + /usr/bin/sayit，同时装会直接文件冲突。
+provides=('say-it-bin')
+conflicts=('say-it-bin')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'hicolor-icon-theme')
+# fcitx5 **必须**是构建依赖：build() 无条件编 addons/fcitx5-sayit，需要 fcitx5 的
+# 头文件和 CMake 配置。只写在 optdepends 里，干净 chroot 里 makepkg 会直接失败。
+makedepends=('rust' 'nodejs' 'npm' 'cmake' 'pkgconf' 'fcitx5')
 optdepends=(
   'fcitx5: Wayland 原生上屏 / 流式预编辑（fcitx5-sayit 桥接插件随包安装）'
   'xdg-desktop-portal-kde: Wayland 全局快捷键（Portal GlobalShortcuts）'
@@ -84,6 +93,9 @@ Categories=Utility;AudioVideo;Accessibility;
 StartupWMClass=sayit
 Terminal=false
 EOF
+  # cat 写出的文件权限跟 umask 走：umask 077 时 .desktop 变成 600，
+  # 桌面环境就找不到启动项。
+  chmod 644 "$pkgdir/usr/share/applications/com.sayit.app.desktop"
 
   # fcitx5-sayit 桥接插件（系统 addon 目录）
   install -Dm755 "$startdir/addons/fcitx5-sayit/build/libfcitx5sayit.so" \

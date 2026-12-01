@@ -9,7 +9,7 @@ set -e
 
 # Debian 传 "configure"（升级同样传 configure），RPM 传 "1"(安装) / "2"(升级)。
 # 老版本只判断 configure，导致 RPM 下这条提示永远不出现。
-case "$1" in
+case "${1:-}" in
     configure|1|2) ;;
     *) exit 0 ;;
 esac

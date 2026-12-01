@@ -25,11 +25,21 @@ pub fn vk_for_keysym(keysym: u32) -> Option<u32> {
     if (0x30..=0x39).contains(&keysym) {
         return Some(keysym);
     }
+    // 大写字母 KeySym：X 的 level 0 通常是 a–z，但部分布局/服务器（CapsLock 状态、
+    // 自定义 keymap）会在 level 0 直接给出大写，缺了它这些键整个映射不上。
+    if (0x41..=0x5a).contains(&keysym) {
+        return Some(keysym);
+    }
 
     Some(match keysym {
         // 修饰键
         SHIFT_L => 0xA0, SHIFT_R => 0xA1, CONTROL_L => 0xA2, CONTROL_R => 0xA3,
-        ALT_L => 0xA4, ALT_R => 0xA5, SUPER_L | META_L => 0x5B, SUPER_R | META_R => 0x5C,
+        // ISO_Level3_Shift 在 de/fr 等布局上是右 Alt 的 level-0 keysym（AltGr），
+        // 不映射的话这些布局下用户绑不上、也触发不了右 Alt 免提键。
+        ALT_L => 0xA4, ALT_R | ISO_LEVEL3_SHIFT => 0xA5,
+        SUPER_L | META_L => 0x5B, SUPER_R | META_R => 0x5C,
+        // 浏览器后退/前进（鼠标侧键、多媒体键盘上的专用键）。
+        XF86_BACK => 0xA6, XF86_FORWARD => 0xA7,
         CAPS_LOCK => 0x14, NUM_LOCK => 0x90, SCROLL_LOCK => 0x91,
         // 控制区
         ESCAPE => 0x1B, TAB => 0x09, BACKSPACE => 0x08, RETURN | KP_ENTER => 0x0D,
@@ -114,6 +124,7 @@ pub fn vk_for_evdev(code: u16) -> Option<u32> {
         110 => 0x2D, 111 => 0x2E,             // KEY_INSERT, KEY_DELETE
         119 => 0x13,                          // KEY_PAUSE
         125 => 0x5B, 126 => 0x5C,             // KEY_LEFTMETA, KEY_RIGHTMETA
+        127 => 0x5D, 139 => 0x5D,             // KEY_COMPOSE / KEY_MENU（菜单键）
         158 => 0xA6, 159 => 0xA7,             // KEY_BACK, KEY_FORWARD（改键鼠标常用）
         183..=194 => 0x7C + (code as u32 - 183), // F13..F24
         // 鼠标按键（BTN_*，与 SINGLE_KEY_TABLE 的 MButton/XButton1/2 对齐）
@@ -186,6 +197,11 @@ pub mod keysym {
     pub const COMMA: u32 = 0x2c;
     pub const PERIOD: u32 = 0x2e;
     pub const SLASH: u32 = 0x2f;
+    /// AltGr（很多欧洲布局的右 Alt 在 level 0 上是这个 keysym）。
+    pub const ISO_LEVEL3_SHIFT: u32 = 0xfe03;
+    /// 鼠标侧键/键盘浏览器后退键。
+    pub const XF86_BACK: u32 = 0x1008_ff26;
+    pub const XF86_FORWARD: u32 = 0x1008_ff27;
 }
 
 #[cfg(test)]

@@ -64,6 +64,11 @@ static SHORTCUT_CAPTURE: AtomicBool = AtomicBool::new(false);
 /// 捕获到侧键 down 后，记住其 vk，好把配对的 up 也一并吞掉（否则可能残留导航）。
 static CONSUME_XUP_VK: AtomicU32 = AtomicU32::new(0);
 
+/// 是否正在录制快捷键（Portal 的 Activate 回调据此忽略按键）。
+pub(crate) fn shortcut_capture_active() -> bool {
+    SHORTCUT_CAPTURE.load(Ordering::SeqCst)
+}
+
 /// 打开/关闭录制捕获模式（供设置页录制快捷键时调用）。
 pub fn set_shortcut_capture(on: bool) {
     SHORTCUT_CAPTURE.store(on, Ordering::SeqCst);

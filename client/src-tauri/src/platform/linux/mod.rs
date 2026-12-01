@@ -10,8 +10,9 @@
 //! - [`audio`]：PipeWire (`wpctl`) / PulseAudio (`pactl`) 静音恢复与采集端点枚举。
 //! - [`clipboard`]：剪贴板读写与快照恢复（arboard，Wayland 走 data-control 协议）。
 //! - [`fcitx5`]：D-Bus 客户端，对接 fcitx5-sayit 插件（文本上屏 / 预编辑 / 上下文）。
-//! - [`wayland`] / [`evdev`]：Wayland 会话支持（Portal 全局快捷键 / 物理键态），
-//!   属 Phase 3 范围，本阶段只留空实现。
+//! - [`wayland`]：Wayland 会话的 Portal GlobalShortcuts（组合键注册 / 重绑 / 事件分发）。
+//! - [`evdev`]：物理键盘/鼠标只读监听（Wayland 可选后端，单修饰键 PTT 与物理键态）。
+//! - [`notify`]：启动故障的用户提示（`notify-send` / `zenity` 回退）。
 
 pub mod audio;
 pub mod clipboard;
@@ -19,6 +20,7 @@ pub mod clipboard;
 pub mod evdev;
 pub mod fcitx5;
 pub mod keymap;
+pub mod notify;
 pub mod wayland;
 pub mod webkit;
 pub mod x11;

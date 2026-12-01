@@ -8,7 +8,7 @@ import { toggleAiEnabled } from '@/stores/aiEnabled'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useT } from '@/i18n/useT'
 import { recordedPromptPresetDisplayName } from '@/i18n/displayNames'
-import { IS_MAC } from '@/lib/platform'
+import { IS_LINUX, IS_MAC } from '@/lib/platform'
 
 /**
  * 主窗口标题栏。
@@ -36,9 +36,14 @@ export default function TitleBar() {
     ? recordedPromptPresetDisplayName(activePreset.id, activePreset.name)
     : t('titleBar.defaultPreset')
 
-  const dragRegion = IS_MAC ? { 'data-tauri-drag-region': true } : {}
-  const dragStyle = IS_MAC ? undefined : ({ WebkitAppRegion: 'drag' } as React.CSSProperties)
-  const noDragStyle = IS_MAC ? undefined : ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties)
+  // Windows 用 WebView2 认的 `-webkit-app-region`（WebKit 不认，反之亦然）。
+  // macOS 和 Linux 的 WebView 都是 WebKit：WKWebView / WebKitGTK 都不实现
+  // `-webkit-app-region`，必须用 Tauri 的 data-tauri-drag-region（它调
+  // startDragging 命令）。Linux 主窗是 decorations:false，漏了它整个窗口拖不动。
+  const usesDragRegion = IS_MAC || IS_LINUX
+  const dragRegion = usesDragRegion ? { 'data-tauri-drag-region': true } : {}
+  const dragStyle = usesDragRegion ? undefined : ({ WebkitAppRegion: 'drag' } as React.CSSProperties)
+  const noDragStyle = usesDragRegion ? undefined : ({ WebkitAppRegion: 'no-drag' } as React.CSSProperties)
 
   return (
     <div className={IS_MAC

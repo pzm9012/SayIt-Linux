@@ -31,13 +31,17 @@ const RESTORE_DELAY: Duration = Duration::from_millis(500);
 /// 长名用 contains 匹配；短名必须精确——contains("st") 会命中 steam /
 /// systemsettings 这类无关进程，给它们发 Ctrl+Shift+V。
 const TERMINAL_PROCESSES: &[&str] = &[
-    "alacritty", "kitty", "wezterm", "konsole", "gnome-terminal-", "gnome-terminal-server",
+    "alacritty", "kitty", "wezterm", "konsole", "gnome-terminal-",
     "foot", "footclient", "ghostty", "urxvt", "urxvtd", "xterm",
     "terminator", "tilix", "qterminal", "lxterminal", "xfce4-terminal", "deepin-terminal",
-    "ptyxis",
+    "ptyxis", "yakuake",
 ];
 /// 过短、contains 会误伤的终端名走精确匹配。
-const TERMINAL_EXACT_NAMES: &[&str] = &["st", "st-256color", "console"];
+///
+/// `/proc/<pid>/comm` 只保留 15 字节，所以更长的名字**永远**不会命中：
+/// 以前列表里的 "gnome-terminal-server"（20 字节）是死条目，"gnome-terminal-"
+/// 本身就覆盖了它。
+const TERMINAL_EXACT_NAMES: &[&str] = &["st", "st-256color", "console", "kgx"];
 
 fn result(ok: bool, strategy: &str, reason: Option<&str>, detail: String) -> InjectResult {
     InjectResult {
@@ -69,12 +73,18 @@ fn try_fcitx5_commit(text: &str, stage: &str) -> bool {
             true
         }
         Err(reason) => {
-            let snapshot = crate::platform::linux::fcitx5::get_context()
-                .map(|c| format!(
-                    "hasFocus={} program={:?} isPassword={} hasSurrounding={}",
-                    c.has_focus, c.program, c.is_password, c.has_surrounding
-                ))
-                .unwrap_or_else(|| "bridge unreachable".to_string());
+            // 超时说明桥本身没回应：再去 GetContext 只会再等一个 300ms，
+            // 把注入路径从 300ms 拖成 600ms。
+            let snapshot = if reason.contains("timeout") {
+                "bridge timeout".to_string()
+            } else {
+                crate::platform::linux::fcitx5::get_context()
+                    .map(|c| format!(
+                        "hasFocus={} program={:?} isPassword={} hasSurrounding={}",
+                        c.has_focus, c.program, c.is_password, c.has_surrounding
+                    ))
+                    .unwrap_or_else(|| "bridge unreachable".to_string())
+            };
             write_log_line(&format!(
                 "[RUST] [inject] fcitx5 commit failed stage={stage} reason={reason} {snapshot}"
             ));
@@ -125,13 +135,40 @@ fn schedule_restore(paste_id: u64, written_text: String, snapshot: clipboard::Cl
         let restored = clipboard::restore(&snapshot);
         write_log_line(&format!(
             "[RUST] [inject] clipboard restore finished pasteId={paste_id} restored={restored} hadSnapshot={} elapsedMs={elapsed_ms}",
-            snapshot.is_some(),
+            !snapshot.is_empty(),
         ));
     });
 }
 
 fn do_inject(text: &str, target_pid: u32, restore_clipboard: bool) -> InjectResult {
+    // 空串：什么上屏策略都不该跑。否则会往剪贴板写空串、再合成一次 Ctrl+V，
+    // 把用户原本的剪贴板内容和目标程序里选中的内容一起毁掉。
+    if text.is_empty() {
+        return result(false, "noop", Some("empty_text"), "textLen=0".to_string());
+    }
     let paste_id = PASTE_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+
+    // 先确认前台还是录音开始时那个程序：转写要几秒，用户完全可能已经切到别的
+    // 窗口。这个校验必须在**任何**上屏策略之前——包括策略 1：CommitText 是交给
+    // fcitx5 当前聚焦的输入上下文，切窗后它会直接落到新窗口里。
+    let client = x11::X11Client::connect().ok();
+    let info = client
+        .as_ref()
+        .map(|client| client.active_window_info())
+        .unwrap_or_default();
+    let frontmost_pid = info.pid;
+    if target_pid > 0 && frontmost_pid > 0 && frontmost_pid != target_pid {
+        write_log_line(&format!(
+            "[RUST] [inject] foreground changed pasteId={paste_id} target_pid={target_pid} frontmost_pid={frontmost_pid} frontmost={}",
+            info.process_name
+        ));
+        return result(
+            false,
+            "clipboard_paste",
+            Some("foreground_changed"),
+            format!("pasteId={paste_id} targetPid={target_pid} frontmostPid={frontmost_pid}"),
+        );
+    }
 
     // ── 策略 1：Fcitx5 原生提交（X11 & Wayland 通用，第一优先级）──
     // 在运行 Fcitx5 的环境里，XTEST 逐字敲击/剪贴板粘贴都会被 IME 拦截或改写；
@@ -148,7 +185,7 @@ fn do_inject(text: &str, target_pid: u32, restore_clipboard: bool) -> InjectResu
 
     // ── 策略 2/3：剪贴板 + 粘贴（X11）；Wayland 无 fcitx5 时只保留剪贴板 ──
     // XTEST 合成按键需要 X 连接；Wayland 纯会话连不上。
-    let Ok(client) = x11::X11Client::connect() else {
+    let Some(client) = client else {
         // Wayland：把文本留在剪贴板（arboard 的 wayland-data-control 后端由后台
         // 进程持续提供内容，不随失焦丢失），前端展示「已复制到剪贴板」结果卡。
         write_log_line(&format!(
@@ -156,22 +193,6 @@ fn do_inject(text: &str, target_pid: u32, restore_clipboard: bool) -> InjectResu
         ));
         return clipboard_only_result(paste_id, text, text.len());
     };
-
-    // 焦点还在不在录音开始时那个程序。target_pid=0 表示没探测到，不校验。
-    let info = client.active_window_info();
-    let frontmost_pid = info.pid;
-    if target_pid > 0 && frontmost_pid > 0 && frontmost_pid != target_pid {
-        write_log_line(&format!(
-            "[RUST] [inject] foreground changed pasteId={paste_id} target_pid={target_pid} frontmost_pid={frontmost_pid} frontmost={}",
-            info.process_name
-        ));
-        return result(
-            false,
-            "clipboard_paste",
-            Some("foreground_changed"),
-            format!("pasteId={paste_id} targetPid={target_pid} frontmostPid={frontmost_pid}"),
-        );
-    }
 
     // Wayland 会话下，XWayland 的 _NET_ACTIVE_WINDOW 若为空说明焦点在 Wayland 原生
     // 窗口上——XTEST 合成按键到不了那里（只能进 XWayland 客户端），盲发会假成功。
@@ -187,7 +208,11 @@ fn do_inject(text: &str, target_pid: u32, restore_clipboard: bool) -> InjectResu
         }
     }
 
-    let snapshot = if restore_clipboard { clipboard::snapshot() } else { None };
+    let snapshot = if restore_clipboard {
+        clipboard::snapshot()
+    } else {
+        clipboard::ClipboardSnapshot::Empty
+    };
 
     if let Err(why) = clipboard::set_text(text) {
         write_log_line(&format!("[RUST] [inject] clipboard write failed pasteId={paste_id} {why}"));
@@ -206,21 +231,25 @@ fn do_inject(text: &str, target_pid: u32, restore_clipboard: bool) -> InjectResu
         client.fake_combo(&[0xA2], 0x56) // LeftCtrl + V
     };
 
-    if restore_clipboard {
-        schedule_restore(paste_id, text.to_string(), snapshot);
-    }
     match paste_result {
-        Ok(()) => result(
-            true,
-            "clipboard_paste",
-            None,
-            format!(
-                "pasteId={paste_id} pid={frontmost_pid} process={} terminal={} textLen={}",
-                info.process_name,
-                is_terminal_process(&info.process_name),
-                text.len()
-            ),
-        ),
+        Ok(()) => {
+            // 只有粘贴真的发出去了才排还原：合成 Ctrl+V 失败时还原会把刚写进去的
+            // 文本也清掉，用户拿到的是一张「失败」卡 + 空剪贴板，连手动粘贴都不行。
+            if restore_clipboard {
+                schedule_restore(paste_id, text.to_string(), snapshot);
+            }
+            result(
+                true,
+                "clipboard_paste",
+                None,
+                format!(
+                    "pasteId={paste_id} pid={frontmost_pid} process={} terminal={} textLen={}",
+                    info.process_name,
+                    is_terminal_process(&info.process_name),
+                    text.len()
+                ),
+            )
+        }
         Err(why) => {
             write_log_line(&format!("[RUST] [inject] ctrl+v failed pasteId={paste_id} {why}"));
             result(false, "clipboard_paste", Some("post_event_failed"), format!("pasteId={paste_id} {why}"))
@@ -234,6 +263,10 @@ pub fn inject_text_to_hwnd(text: &str, target_hwnd_val: isize, _focus_hwnd_val: 
 }
 
 pub fn inject_text(text: &str, restore_clipboard: bool) -> InjectResult {
+    // 空串不必采上下文、不必试桥：下面的策略只会把空文本写进剪贴板。
+    if text.is_empty() {
+        return result(false, "noop", Some("empty_text"), "textLen=0".to_string());
+    }
     let ctx = crate::context::capture_context("inject");
     if ctx.pid == 0 {
         // X11 拿不到前台窗口 = 焦点在 Wayland 原生窗口上（_NET_ACTIVE_WINDOW 为空）。
@@ -255,6 +288,9 @@ pub fn inject_text(text: &str, restore_clipboard: bool) -> InjectResult {
         ));
         return clipboard_only_result(paste_id, text, text.len());
     }
+    // Linux 的闸门（inject::linux::editability_gate）只会返回 Caret /
+    // ProcessAllowlist / LinuxOptimistic，三条都是「可编辑」，所以这里对 Linux
+    // 永远不进拒绝分支；保留判断是为了与 Windows/macOS 共用同一条上屏路径。
     let gate = super::editability_gate(&ctx);
     if !gate.is_editable() {
         return InjectResult {

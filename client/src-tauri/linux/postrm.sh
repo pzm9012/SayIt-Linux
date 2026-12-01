@@ -1,8 +1,9 @@
 #!/bin/sh
+set -e
 # RPM/deb 卸载后：本包安装的 fcitx5 桥接插件文件已随包删除，
 # 运行中的 fcitx5 仍持有已删除的模块，下次输入法重启时会自动消失，无需动作。
 # deb 传 remove / purge，rpm 传 0；只在这两种卸载场景提示（升级传 1 / upgrade）。
-case "$1" in
+case "${1:-}" in
     0|remove|purge) ;;
     *) exit 0 ;;
 esac

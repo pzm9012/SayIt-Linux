@@ -51,12 +51,15 @@ pub fn setup_permissions(main_window: &WebviewWindow) {
 ///
 /// 在 `main()` 极早期、GTK 初始化之前调用。用户或发行版包装脚本显式设置过
 /// `WEBKIT_DISABLE_DMABUF_RENDERER` 时尊重现有值；判断依据是 NVIDIA 驱动版本文件。
-pub fn ensure_nvidia_dmabuf_workaround() {
+/// 返回是否真的关掉了 DMABUF 渲染器（调用方在 logger 初始化之后再打日志——
+/// 这里在 `main()` 最顶部，此时 env_logger 还没装好，log::info 会被直接丢掉）。
+pub(crate) fn ensure_nvidia_dmabuf_workaround() -> bool {
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some() {
-        return;
+        return false;
     }
     if std::path::Path::new("/proc/driver/nvidia/version").exists() {
-        log::info!("[webkit] NVIDIA driver detected, disabling DMABUF renderer");
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        return true;
     }
+    false
 }

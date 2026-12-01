@@ -71,8 +71,7 @@
         ]
       }
     },
-    "license": "AGPL-3.0",
-    "homepage": "https://github.com/pzm9012/SayIt-Linux"
+    "license": "AGPL-3.0-only"
   },
   "plugins": {
     "shell": {

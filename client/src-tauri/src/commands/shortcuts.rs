@@ -5,14 +5,17 @@ use crate::storage::Storage;
 
 #[tauri::command]
 pub fn set_escape_action_mode(mode: String, token: u64) -> Result<(), String> {
-    // Linux：布防/解除 Esc 闸门的同时同步 fcitx5 桥的吞键状态。与录音/处理/结果卡
+    // 先让键盘侧校验并应用：未知 mode 会在这里失败，若先同步 fcitx5
+    // 就会留下「键盘没布防、插件却在吞 Esc」的错位状态。
+    crate::keyboard::set_escape_action_mode(&mode, token)?;
+    // 布防/解除 Esc 闸门的同时同步 fcitx5 桥的吞键状态。与录音/处理/结果卡
     // 生命周期天然绑定（前端布防 ↔ Esc 该被接管），任何非 off 模式都要吞。
     #[cfg(target_os = "linux")]
     {
         let armed = mode != "off";
         crate::platform::linux::fcitx5::set_dictation_state(armed, armed);
     }
-    crate::keyboard::set_escape_action_mode(&mode, token)
+    Ok(())
 }
 
 /// 开启/续期/解除悬浮窗卡片上的临时组合键（目前只有 `copy` = Ctrl+C）。
@@ -41,6 +44,11 @@ pub fn shortcuts_changed(
     // Reconfigure PTT + hands-free + AI cleanup single-key/mouse hook
     hook.reconfigure(&app, ptt_str, hf_key, ai_toggle_key);
 
+    // Linux Wayland：Portal 绑定同样要跟着设置走。以前只在启动时绑一次，
+    // 改完快捷键必须重启应用才生效。
+    #[cfg(target_os = "linux")]
+    crate::platform::linux::wayland::update_global_shortcuts(hf_key, ai_toggle_key);
+
     // 重新注册所有 global_shortcut（免提组合键 + 各润色模式切换快捷键）
     register_all_global_shortcuts(&app, storage.inner());
 }
@@ -51,6 +59,21 @@ const VOICE_ACTION_SHORTCUTS: [(&str, &str); 2] = [
     ("shortcutTranslate", "toggle-translate"),
     ("shortcutAsk", "toggle-ask"),
 ];
+
+/// Wayland 下组合键是否已交给 Portal。
+///
+/// `global_shortcut` 插件在 Linux 走 X11 抓取：Wayland 原生窗口聚焦时完全收不到，
+/// 同时又和 Portal 抢同一个组合（XWayland 窗口下按一次触发两次，等于开了又关）。
+/// 因此 Wayland 下免提 / AI 开关的组合键只注册到 Portal。
+#[cfg(target_os = "linux")]
+fn portal_owns_combo_shortcuts() -> bool {
+    crate::platform::linux::SessionKind::detect() == crate::platform::linux::SessionKind::Wayland
+}
+
+#[cfg(not(target_os = "linux"))]
+fn portal_owns_combo_shortcuts() -> bool {
+    false
+}
 
 /// 集中注册所有 global_shortcut：免提组合键、AI 整理开关、语音翻译 / 随便问和各润色模式切换快捷键。
 ///
@@ -79,7 +102,7 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
     let via_tap = false;
     if via_tap {
         log::info!("Registered hands-free shortcut in the event tap: {}", hf_key);
-    } else if hf_is_combo {
+    } else if hf_is_combo && !portal_owns_combo_shortcuts() {
         if let Err(e) = gs.on_shortcut(hf_key.as_str(), move |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
                 let _ = app.emit(
@@ -105,7 +128,7 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
     let via_tap = false;
     if via_tap {
         log::info!("Registered AI cleanup shortcut in the event tap: {}", ai_toggle_key);
-    } else if ai_toggle_is_combo {
+    } else if ai_toggle_is_combo && !portal_owns_combo_shortcuts() {
         let ai_toggle_for_log = ai_toggle_key.clone();
         if let Err(e) = gs.on_shortcut(ai_toggle_key.as_str(), move |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {

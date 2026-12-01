@@ -7,9 +7,12 @@
 //! 前端无感知差别。
 //!
 //! v1 注册免提开关与 AI 整理开关（与 `KeyboardHookManager::start` 收到的设置一致）；
-//! 首选触发键从 DOM 风格设置转换（"ControlLeft+KeyD" → "<Ctrl>d"）。**单修饰键**
-//! （如默认的右 Alt）无法表达为加速器，留空让用户在 KDE 对话框里绑定组合键——
-//! 真正的单修饰键支持是 evdev 后端（Phase 3 后续）。
+//! 首选触发键要把设置值转成 GTK 加速器（"Control+D" → "<Ctrl>d"）。设置值有两种
+//! 历史格式：前端 `eventToAccelerator` 产出的 **Tauri accelerator**（`Super+D`），
+//! 以及早期向导/导入配置里的 DOM `event.code`（`ControlLeft+KeyD`）——解析器两种
+//! 都认，只留一种会让 Wayland 下的组合键在三条路径上同时落空。
+//! **单修饰键**（如默认的右 Alt）无法表达为加速器，留空让用户在 KDE 对话框里绑定
+//! 组合键——真正的单修饰键支持是 evdev 后端。
 
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use ashpd::WindowIdentifier;
@@ -20,31 +23,41 @@ use super::SessionKind;
 const SHORTCUT_HANDS_FREE: &str = "toggle-hands-free";
 const SHORTCUT_AI_CLEANUP: &str = "toggle-ai-cleanup";
 
-/// DOM 风格组合键（如 "ControlLeft+KeyD"）→ GTK 加速器格式（"<Ctrl>d"）。
-/// portal 的 preferred_trigger 用 GTK 表示法。单修饰键 / 鼠标键 / 无法识别的键
-/// 返回 None（用户在 KDE 对话框里自行绑定）。
-fn dom_setting_to_gtk_accel(setting: &str) -> Option<String> {
+/// 快捷键设置 → GTK 加速器字符串（Portal 的 `preferred_trigger` 用 GTK 表示法）。
+///
+/// 必须同时认两种历史格式：
+/// - **Tauri accelerator**：免提 / AI 开关的实际存储格式，前端 `eventToAccelerator`
+///   生成的 `Control+D` / `Super+Space` / `Alt+Shift+3`；
+/// - **DOM `event.code`**：早期向导与导入配置里出现过的 `ControlLeft+KeyD`。
+///
+/// ⚠️ 只认后一种时，Wayland 下组合键会被三条路径同时丢弃（global_shortcut 跳过、
+/// evdev 只认单键、这里解析失败），用户录好的组合键完全失效。
+///
+/// 单修饰键 / 鼠标键 / 表达不了的组合返回 None（Portal 不接受，交给 evdev / X11 钩子）。
+fn setting_to_gtk_accel(setting: &str) -> Option<String> {
     let mut ctrl = false;
     let mut alt = false;
     let mut shift = false;
     let mut meta = false;
     let mut main: Option<String> = None;
 
-    for code in setting.split('+') {
-        if code.is_empty() {
+    for part in setting.split('+') {
+        let part = part.trim();
+        if part.is_empty() {
             return None;
         }
-        match code {
-            "ControlLeft" | "ControlRight" => ctrl = true,
-            "AltLeft" | "AltRight" => alt = true,
-            "ShiftLeft" | "ShiftRight" => shift = true,
-            "MetaLeft" | "MetaRight" => meta = true,
+        match part {
+            // 修饰键：accelerator 名与 DOM code 都收
+            "Control" | "Ctrl" | "CommandOrControl" | "ControlLeft" | "ControlRight" => ctrl = true,
+            "Alt" | "Option" | "AltLeft" | "AltRight" => alt = true,
+            "Shift" | "ShiftLeft" | "ShiftRight" => shift = true,
+            "Super" | "Meta" | "Command" | "Cmd" | "Win" | "MetaLeft" | "MetaRight" => meta = true,
             "MButton" | "XButton1" | "XButton2" | "BrowserBack" | "BrowserForward" => return None,
             _ => {
                 if main.is_some() {
                     return None; // 两个主键的设置表达不了
                 }
-                main = Some(dom_main_key_to_accel_name(code)?);
+                main = Some(main_key_to_accel_name(part)?);
             }
         }
     }
@@ -67,46 +80,94 @@ fn dom_setting_to_gtk_accel(setting: &str) -> Option<String> {
     Some(accel)
 }
 
-/// DOM 主键名 → GTK 加速器的键名。只覆盖常用集合，未识别的返回 None。
-fn dom_main_key_to_accel_name(code: &str) -> Option<String> {
-    if let Some(letter) = code.strip_prefix("Key") {
-        let chars = letter.chars().collect::<Vec<_>>();
-        if chars.len() == 1 && chars[0].is_ascii_alphabetic() {
-            return Some(chars[0].to_lowercase().to_string());
+/// 主键名 → GTK 键名。同时收 `KeyD` / `Digit3`（DOM）与 `D` / `3`（accelerator）。
+fn main_key_to_accel_name(part: &str) -> Option<String> {
+    if let Some(letter) = part.strip_prefix("Key") {
+        if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Some(letter.to_ascii_lowercase());
         }
         return None;
     }
-    if let Some(digit) = code.strip_prefix("Digit") {
-        let chars = digit.chars().collect::<Vec<_>>();
-        if chars.len() == 1 && chars[0].is_ascii_digit() {
+    if let Some(digit) = part.strip_prefix("Digit") {
+        if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) {
             return Some(digit.to_string());
         }
         return None;
     }
-    Some(match code {
-        "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12" => {
-            code.to_string()
+
+    let chars: Vec<char> = part.chars().collect();
+    if chars.len() == 1 {
+        let c = chars[0];
+        if c.is_ascii_alphabetic() {
+            return Some(c.to_ascii_lowercase().to_string());
         }
+        if c.is_ascii_digit() {
+            return Some(c.to_string());
+        }
+        // GTK 的键名用 keysym 名而不是字符：`<Ctrl>;` 之类识别不了。
+        return Some(
+            match c {
+                '`' => "grave",
+                '-' => "minus",
+                '=' => "equal",
+                '[' => "bracketleft",
+                ']' => "bracketright",
+                '\\' => "backslash",
+                ';' => "semicolon",
+                '\'' => "apostrophe",
+                ',' => "comma",
+                '.' => "period",
+                '/' => "slash",
+                ' ' => "space",
+                _ => return None,
+            }
+            .to_string(),
+        );
+    }
+
+    // 命名键：accelerator 名与 DOM code 的并集。
+    Some(match part {
         "Space" => "space".to_string(),
-        "Enter" => "Return".to_string(),
+        "Return" | "Enter" => "Return".to_string(),
         "Escape" => "Escape".to_string(),
         "Tab" => "Tab".to_string(),
         "Backspace" => "BackSpace".to_string(),
         "Delete" => "Delete".to_string(),
-        "ArrowUp" => "Up".to_string(),
-        "ArrowDown" => "Down".to_string(),
-        "ArrowLeft" => "Left".to_string(),
-        "ArrowRight" => "Right".to_string(),
+        "Insert" => "Insert".to_string(),
+        "Up" | "ArrowUp" => "Up".to_string(),
+        "Down" | "ArrowDown" => "Down".to_string(),
+        "Left" | "ArrowLeft" => "Left".to_string(),
+        "Right" | "ArrowRight" => "Right".to_string(),
         "Home" => "Home".to_string(),
         "End" => "End".to_string(),
-        "PageUp" => "Page_Up".to_string(),
-        "PageDown" => "Page_Down".to_string(),
+        "PageUp" | "Page_Up" => "Page_Up".to_string(),
+        "PageDown" | "Page_Down" => "Page_Down".to_string(),
+        "Print" | "PrintScreen" => "Print".to_string(),
+        "Pause" => "Pause".to_string(),
+        // F1..F24
+        f if is_function_key(f) => f.to_string(),
         _ => return None,
     })
 }
 
+fn is_function_key(name: &str) -> bool {
+    let Some(digits) = name.strip_prefix('F') else { return false };
+    if digits.is_empty() || digits.len() > 2 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    matches!(digits.parse::<u8>(), Ok(1..=24))
+}
+
+/// 当前 Portal 想要的快捷键设置。后台循环监听它，变化即重建 session。
+static PORTAL_SETTINGS: once_cell::sync::OnceCell<tokio::sync::watch::Sender<(String, String)>> =
+    once_cell::sync::OnceCell::new();
+
 /// 注册 Portal 全局快捷键并监听（main.rs setup 的 Wayland 分支调用）。
-/// 会话断开 / portal 异常时自动重建（对话框确认只发生一次，之后 KGlobalAccel 持久化）。
+///
+/// **分工**：Wayland 下组合键统一由 Portal 负责，`global_shortcut` 插件（X11 抓取）
+/// 对 Wayland 原生窗口不可达，两条链路同时注册还会让 XWayland 窗口下按一次触发两次。
+/// 单键（PTT/免提单修饰键）不属于 Portal：GTK 加速器表达不了单个修饰键，由 evdev
+/// 或 X11 钩子处理——所以这里只登记能转成加速器的组合。
 pub fn start_global_shortcuts(app: tauri::AppHandle, hf_setting: &str, ai_setting: &str) {
     if SessionKind::detect() != SessionKind::Wayland {
         crate::commands::system::write_log_line(
@@ -114,50 +175,133 @@ pub fn start_global_shortcuts(app: tauri::AppHandle, hf_setting: &str, ai_settin
         );
         return;
     }
-    // evdev 能读键盘时（用户在 input 组）它已经是 Wayland 下的事件源：再注册 Portal
-    // 会让同一个物理键经两条通道各触发一次 toggle（刚开又关，看起来像没反应）。
-    // 与 keyboard/linux.rs 的 `use_evdev` 判据保持一致。
-    if crate::platform::linux::evdev::has_readable_keyboards() {
-        crate::commands::system::write_log_line(
-            "[portal] evdev keyboard source active; skipping GlobalShortcuts to avoid double trigger",
-        );
+    if PORTAL_SETTINGS.get().is_some() {
+        update_global_shortcuts(hf_setting, ai_setting);
         return;
     }
-    let hf = hf_setting.to_string();
-    let ai = ai_setting.to_string();
-    let task = async move {
-        let mut attempts: u64 = 0;
+    // 初值直接进 channel：以前建完 channel 又 send 一次同样的值，watch 的 dirty
+    // 位让循环首轮立刻多绑一次（每次启动都白弹一次确认/重建 session）。
+    let (tx, rx) = tokio::sync::watch::channel((hf_setting.to_string(), ai_setting.to_string()));
+    if PORTAL_SETTINGS.set(tx).is_err() {
+        return;
+    }
+    spawn_portal_loop(app, rx);
+}
+
+/// 设置变更后重新绑定（`shortcuts_changed` 调用）。
+///
+/// 以前 Portal 只在启动时绑定一次，改完快捷键必须重启应用才生效；现在把新设置推给
+/// 后台循环，旧 session 会被关掉、按新设置重建。
+pub fn update_global_shortcuts(hf_setting: &str, ai_setting: &str) {
+    if let Some(tx) = PORTAL_SETTINGS.get() {
+        let _ = tx.send((hf_setting.to_string(), ai_setting.to_string()));
+    }
+}
+
+/// 一次 Portal session 的结束原因。
+enum PortalExit {
+    /// 事件流结束（compositor 重启 session 等），应重绑。
+    StreamEnded,
+    /// 设置变了，应立刻按新设置重绑。
+    SettingsChanged,
+    /// 没有可绑的组合键。
+    NoCombos,
+}
+
+fn spawn_portal_loop(
+    app: tauri::AppHandle,
+    mut rx: tokio::sync::watch::Receiver<(String, String)>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut failures: u64 = 0;
         loop {
-            attempts += 1;
-            match run_portal_session(&app, &hf, &ai).await {
-                Ok(()) => {
-                    attempts = 0;
-                    crate::commands::system::write_log_line(
-                        "[portal] shortcut stream ended; restarting session",
-                    );
+            // borrow_and_update 清掉 dirty 位：否则下面的 rx.changed() 立刻返回，
+            // 首轮就会多一次「设置变了」的重绑。
+            let (hf, ai) = rx.borrow_and_update().clone();
+            let has_combo =
+                setting_to_gtk_accel(&hf).is_some() || setting_to_gtk_accel(&ai).is_some();
+            if !has_combo {
+                crate::commands::system::write_log_line(
+                    "[portal] no combo shortcuts configured; waiting for settings change",
+                );
+                if rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            }
+
+            // session 的创建/关闭都在 run_portal_session 内部完成：它自己监听设置变化，
+            // 保证任何退出路径都会先 close()。以前用外层 select! 直接取消 Future，
+            // session.close() 永远不执行，重绑后旧 session 一直挂在 portal 上。
+            let exit = match run_portal_session(&app, &hf, &ai, &mut rx).await {
+                Ok(exit) => {
+                    failures = 0;
+                    exit
                 }
                 Err(error) => {
-                    // portal 不可用的环境（后端不支持 GlobalShortcuts）会一直失败，
-                    // 只在首次与之后每分钟记一条，避免刷日志。
-                    if attempts == 1 || attempts % 6 == 0 {
+                    failures += 1;
+                    // portal 后端不支持 GlobalShortcuts 时会一直失败，
+                    // 只在首次与之后每次翻倍时记一条，避免刷日志。
+                    if failures == 1 || failures.is_power_of_two() {
                         crate::commands::system::write_log_line(&format!(
-                            "[portal] attempt #{attempts} failed: {error} (retrying every 10s)"
+                            "[portal] attempt #{failures} failed: {error}"
                         ));
+                    }
+                    PortalExit::StreamEnded
+                }
+            };
+
+            match exit {
+                PortalExit::SettingsChanged => continue,
+                PortalExit::NoCombos => continue,
+                PortalExit::StreamEnded => {}
+            }
+
+            // 正常结束（如 compositor 重启了 session）等 10s 再绑；出错按 1s、2s、
+            // 4s… 退避，上限 60s。期间设置再变就立刻重来。
+            let delay = if failures == 0 {
+                10
+            } else {
+                (1u64 << (failures - 1).min(6)).min(60)
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(delay)) => {}
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        return;
                     }
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
-    };
-    tauri::async_runtime::spawn(task);
+    });
 }
 
 async fn run_portal_session(
     app: &tauri::AppHandle,
     hf_setting: &str,
     ai_setting: &str,
-) -> Result<(), String> {
+    rx: &mut tokio::sync::watch::Receiver<(String, String)>,
+) -> Result<PortalExit, String> {
     use futures_util::StreamExt;
+
+    // 只有能表达成 GTK 加速器的组合才进 Portal：单个修饰键 / 鼠标键 / 无法识别的键
+    // 一律留给 evdev 或 X11 钩子（Portal 会把它们变成「请用户手动绑定」的对话框）。
+    let mut shortcuts = Vec::new();
+    if let Some(trigger) = setting_to_gtk_accel(hf_setting) {
+        shortcuts.push(
+            NewShortcut::new(SHORTCUT_HANDS_FREE, "切换 SayIt 语音免提（开始/停止录音）")
+                .preferred_trigger(trigger.as_str()),
+        );
+    }
+    if let Some(trigger) = setting_to_gtk_accel(ai_setting) {
+        shortcuts.push(
+            NewShortcut::new(SHORTCUT_AI_CLEANUP, "切换 SayIt AI 整理")
+                .preferred_trigger(trigger.as_str()),
+        );
+    }
+    if shortcuts.is_empty() {
+        return Ok(PortalExit::NoCombos);
+    }
 
     let portal = GlobalShortcuts::new()
         .await
@@ -167,53 +311,66 @@ async fn run_portal_session(
         .await
         .map_err(|e| format!("create session: {e}"))?;
 
-    let mut hands_free = NewShortcut::new(SHORTCUT_HANDS_FREE, "切换 SayIt 语音免提（开始/停止录音）");
-    if let Some(trigger) = dom_setting_to_gtk_accel(hf_setting) {
-        hands_free = hands_free.preferred_trigger(trigger.as_str());
-    }
-    let mut shortcuts = vec![hands_free];
-    if !ai_setting.is_empty() {
-        let mut sc = NewShortcut::new(SHORTCUT_AI_CLEANUP, "切换 SayIt AI 整理");
-        if let Some(trigger) = dom_setting_to_gtk_accel(ai_setting) {
-            sc = sc.preferred_trigger(trigger.as_str());
-        }
-        shortcuts.push(sc);
-    }
+    let outcome = async {
+        // bind_shortcuts 只把绑定请求发出去（返回 Request，不等用户在对话框里确认）；
+        // 绑定按应用持久化到 KGlobalAccel，后续启动不再弹框。
+        //
+        // 注：ashpd 0.9 的 Request 没有公开的「等待用户响应」入口（prepare_response
+        // 是 crate 内私有），所以拿不到对话框取消的结论；好在用户取消时不会产生任何
+        // Activated 事件，循环会安静地等下一次设置变更或 session 结束，不会反复弹窗。
+        let _request = portal
+            .bind_shortcuts(&session, &shortcuts, &WindowIdentifier::None)
+            .await
+            .map_err(|e| format!("bind shortcuts: {e}"))?;
+        crate::commands::system::write_log_line(&format!(
+            "[portal] global shortcuts bound (hands_free={hf_setting:?} ai={ai_setting:?}); user can adjust bindings in the KDE dialog"
+        ));
 
-    // bind_shortcuts 的 Future 在用户于 KDE 对话框中确认后才 resolve；
-    // 绑定按应用持久化（KGlobalAccel），后续启动不再弹框。
-    portal
-        .bind_shortcuts(&session, &shortcuts, &WindowIdentifier::None)
-        .await
-        .map_err(|e| format!("bind shortcuts: {e}"))?;
-    crate::commands::system::write_log_line(&format!(
-        "[portal] global shortcuts bound (hands_free={hf_setting:?} ai={ai_setting:?}); user can adjust bindings in the KDE dialog"
-    ));
-
-    let mut activated = portal
-        .receive_activated()
-        .await
-        .map_err(|e| format!("subscribe activated: {e}"))?;
-    while let Some(event) = activated.next().await {
-        match event.shortcut_id() {
-            SHORTCUT_HANDS_FREE => {
-                let _ = app.emit(
-                    "toggle-hands-free",
-                    serde_json::json!({ "source": "portal", "vk": 0 }),
-                );
-            }
-            SHORTCUT_AI_CLEANUP => {
-                let _ = app.emit(
-                    "toggle-ai-cleanup",
-                    serde_json::json!({ "source": "portal", "vk": 0 }),
-                );
-            }
-            other => {
-                log::info!("[portal] unknown shortcut activated: {other}");
+        let mut activated = portal
+            .receive_activated()
+            .await
+            .map_err(|e| format!("subscribe activated: {e}"))?;
+        loop {
+            tokio::select! {
+                event = activated.next() => {
+                    let Some(event) = event else { return Ok(PortalExit::StreamEnded) };
+                    // 设置页正在录制快捷键：此时按键只是「要被绑定的东西」，
+                    // 不能顺手把录音开起来。
+                    if crate::keyboard::shortcut_capture_active() {
+                        continue;
+                    }
+                    match event.shortcut_id() {
+                        SHORTCUT_HANDS_FREE => {
+                            let _ = app.emit(
+                                "toggle-hands-free",
+                                serde_json::json!({ "source": "portal", "vk": 0 }),
+                            );
+                        }
+                        SHORTCUT_AI_CLEANUP => {
+                            let _ = app.emit(
+                                "toggle-ai-cleanup",
+                                serde_json::json!({ "source": "portal", "vk": 0 }),
+                            );
+                        }
+                        other => {
+                            log::info!("[portal] unknown shortcut activated: {other}");
+                        }
+                    }
+                }
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        return Ok(PortalExit::StreamEnded);
+                    }
+                    return Ok(PortalExit::SettingsChanged);
+                }
             }
         }
     }
-    Ok(())
+    .await;
+
+    // 结束路径统一在这里关闭 session：正常结束、设置变更、出错都会走到。
+    let _ = session.close().await;
+    outcome
 }
 
 #[cfg(test)]
@@ -223,23 +380,40 @@ mod tests {
     #[test]
     fn combo_settings_convert_to_gtk_accel() {
         assert_eq!(
-            dom_setting_to_gtk_accel("ControlLeft+KeyD").as_deref(),
+            setting_to_gtk_accel("ControlLeft+KeyD").as_deref(),
             Some("<Ctrl>d")
         );
         assert_eq!(
-            dom_setting_to_gtk_accel("AltLeft+ShiftRight+Digit3").as_deref(),
+            setting_to_gtk_accel("AltLeft+ShiftRight+Digit3").as_deref(),
             Some("<Alt><Shift>3")
         );
-        assert_eq!(dom_setting_to_gtk_accel("MetaLeft+KeyK").as_deref(), Some("<Super>k"));
-        assert_eq!(dom_setting_to_gtk_accel("F9").as_deref(), Some("F9"));
+        assert_eq!(setting_to_gtk_accel("MetaLeft+KeyK").as_deref(), Some("<Super>k"));
+        assert_eq!(setting_to_gtk_accel("F9").as_deref(), Some("F9"));
+    }
+
+    /// 前端 `eventToAccelerator` 生成的 Tauri accelerator 格式：只认 DOM code 的话，
+    /// Wayland 下这些组合会被 global_shortcut / evdev / Portal 三边同时跳过。
+    #[test]
+    fn accelerator_settings_convert_to_gtk_accel() {
+        for (setting, expected) in [
+            ("Control+D", "<Ctrl>d"),
+            ("Super+Space", "<Super>space"),
+            ("Alt+Shift+3", "<Alt><Shift>3"),
+            ("Control+Up", "<Ctrl>Up"),
+            ("Control+Return", "<Ctrl>Return"),
+            ("Super+F5", "<Super>F5"),
+            ("Control+Shift+S", "<Ctrl><Shift>s"),
+        ] {
+            assert_eq!(setting_to_gtk_accel(setting).as_deref(), Some(expected), "{setting}");
+        }
     }
 
     #[test]
     fn bare_modifiers_and_mouse_buttons_have_no_accel() {
         // 单修饰键无法表达为 GTK 加速器——KDE 对话框里由用户绑定组合键
-        assert_eq!(dom_setting_to_gtk_accel("AltRight"), None);
-        assert_eq!(dom_setting_to_gtk_accel("ControlRight"), None);
-        assert_eq!(dom_setting_to_gtk_accel("XButton1"), None);
-        assert_eq!(dom_setting_to_gtk_accel(""), None);
+        assert_eq!(setting_to_gtk_accel("AltRight"), None);
+        assert_eq!(setting_to_gtk_accel("ControlRight"), None);
+        assert_eq!(setting_to_gtk_accel("XButton1"), None);
+        assert_eq!(setting_to_gtk_accel(""), None);
     }
 }
