@@ -785,6 +785,7 @@ export class RecorderOrchestrator {
       streamingDisplay,
       injectHotwords,
       noiseSuppression,
+      showDictationStatus,
     ] = await Promise.all([
       getSetting('selectedMic', ''),
       getSetting('muteSystemAudioWhileRecording', false),
@@ -800,6 +801,7 @@ export class RecorderOrchestrator {
       getSetting('streamingDisplayEnabled', false),
       getSetting('injectHotwordsToPrompt', false),
       getSetting('micNoiseSuppression', true),
+      getSetting('linuxShowDictationStatus', true),
     ])
 
     this.settings = {
@@ -817,6 +819,7 @@ export class RecorderOrchestrator {
       contextSelectionEditPrompt: normalizeContextSelectionEditPrompt(contextSelectionEditPrompt),
       appPromptRules,
       streamingDisplay: Boolean(streamingDisplay),
+      showDictationStatus: Boolean(showDictationStatus),
     }
     this.userStats = userStats
     try {
@@ -911,7 +914,7 @@ export class RecorderOrchestrator {
     // 桥不可用时静默失败（非 Linux / 未装插件 / 无聚焦输入框）。
     if (IS_LINUX) {
       this.stopStatusTicker()
-      if (to === 'recording') {
+      if (to === 'recording' && this.settings.showDictationStatus) {
         // 首帧常因「录音刚启动时 fcitx5 还没拿到输入上下文」而丢失，所以录音期间
         // 每秒刷新一次：既保证文字最终出现，也顺带把计时显示给用户。
         let sec = 0
@@ -921,7 +924,9 @@ export class RecorderOrchestrator {
         push()
         this.statusTickerId = setInterval(() => {
           sec += 1
-          push()
+          // 录音中途在设置里关掉「显示听写状态」时，refreshRuntimeSettings 会更新
+          // settings；这里每拍再看一次，免得关掉后又被下一拍推回去。
+          if (this.settings.showDictationStatus) push()
         }, 1000)
       } else if (to === 'processing') {
         // 停采即清预编辑：等结果期间目标输入框不该留着上一次的半截文本。
@@ -2178,7 +2183,9 @@ export class RecorderOrchestrator {
       audioStats,
     })
     // Linux：候选栏进入「转写中」（取消/报错路径不会走到这里，不会闪）。
-    if (IS_LINUX) void bridge.fcitx5SetStatus(t('fcitx5.statusProcessing')).catch(() => { })
+    if (IS_LINUX && this.settings.showDictationStatus) {
+      void bridge.fcitx5SetStatus(t('fcitx5.statusProcessing')).catch(() => { })
+    }
     this.overlayService.showThinking(audioDur, runId, {
       ai: aiPolicy.allowCall,
       ...(this.run.intent !== 'dictate' && { note: this.run.intent }),

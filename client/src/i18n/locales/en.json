@@ -1566,5 +1566,13 @@
   "keyName.linux.MetaLeft": "Left Super",
   "keyName.linux.MetaRight": "Right Super",
   "fcitx5.statusRecording": "🎤 Recording {seconds}s",
-  "fcitx5.statusProcessing": "✨ Transcribing"
+  "fcitx5.statusProcessing": "✨ Transcribing",
+  "settingsNav.linux": "Linux",
+  "linux.title": "Linux",
+  "linux.shortcuts.title": "Request shortcuts again",
+  "linux.shortcuts.desc": "On Wayland global shortcuts are managed by the desktop portal and stored by KDE. If you declined the binding earlier or cleared it in the system settings, request it again here and assign the combination in the dialog that appears.",
+  "linux.shortcuts.button": "Request again",
+  "linux.shortcuts.done": "Request sent. If a dialog appeared, finish binding there.",
+  "linux.status.title": "Show dictation status",
+  "linux.status.desc": "Show “recording / transcribing” in the fcitx5 candidate bar. Turn off to hide these hints."
 }

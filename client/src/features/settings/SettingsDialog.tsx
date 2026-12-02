@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Settings, User, Stethoscope, Palette, X } from 'lucide-react'
+import { Settings, User, Stethoscope, Palette, Terminal, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useBackdropDismiss } from '@/hooks/useBackdropDismiss'
 import GeneralSettingsPage from './GeneralSettingsPage'
 import AppearancePage from './AppearancePage'
 import PersonalizationPage from './PersonalizationPage'
 import DiagnosticsPage from './DiagnosticsPage'
+import LinuxSettingsPage from './LinuxSettingsPage'
+import { IS_LINUX } from '@/lib/platform'
 import type { TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
 
-type SettingsView = 'general' | 'appearance' | 'personalization' | 'diagnostics'
+type SettingsView = 'general' | 'appearance' | 'personalization' | 'diagnostics' | 'linux'
 
 interface SettingsMenuItem {
   id: SettingsView
@@ -18,17 +20,25 @@ interface SettingsMenuItem {
   labelKey: TranslationKey
 }
 
-const menuItems: SettingsMenuItem[] = [
+const baseMenuItems: SettingsMenuItem[] = [
   { id: 'general', icon: Settings, labelKey: 'settingsNav.general' },
   { id: 'appearance', icon: Palette, labelKey: 'settingsNav.appearance' },
   { id: 'personalization', icon: User, labelKey: 'settingsNav.personalization' },
   { id: 'diagnostics', icon: Stethoscope, labelKey: 'settingsNav.diagnostics' },
 ]
 
+/** Linux 专属页：Portal 快捷键重申请、候选栏听写状态开关。其它平台不显示。 */
+const linuxMenuItem: SettingsMenuItem = {
+  id: 'linux',
+  icon: Terminal,
+  labelKey: 'settingsNav.linux',
+}
+
 export default function SettingsDialog() {
   const t = useT()
   const navigate = useNavigate()
   const [activeView, setActiveView] = useState<SettingsView>('general')
+  const menuItems = IS_LINUX ? [...baseMenuItems, linuxMenuItem] : baseMenuItems
 
   const handleClose = () => {
     navigate('/')
@@ -82,6 +92,7 @@ export default function SettingsDialog() {
           {activeView === 'appearance' && <AppearancePage />}
           {activeView === 'personalization' && <PersonalizationPage />}
           {activeView === 'diagnostics' && <DiagnosticsPage />}
+          {activeView === 'linux' && IS_LINUX && <LinuxSettingsPage />}
         </div>
       </div>
     </div>

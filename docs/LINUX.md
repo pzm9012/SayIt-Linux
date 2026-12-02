@@ -95,6 +95,9 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
   与 Portal 双触发），**evdev 不在场时仍会建 Portal session**，由用户在 KDE 对话框里
   指定一个组合键——否则 Wayland 无 evdev 的用户完全无路可走。
 - 改快捷键会重新绑定 Portal（关旧 session、按新设置重建），不需要重启应用。
+- 设置里有一页 **Linux 专属设置**：①「再次申请快捷键」——重新发起 Portal 绑定申请，
+  用于之前拒绝过绑定、或在 KDE 系统设置里清掉了快捷键的情况；②「显示听写状态」——
+  关闭后不再往 fcitx5 候选栏写「录音中 / 转写中」。
 - 免提 / AI 开关存的是 **Tauri accelerator** 格式（`Super+D`、`Control+Up`、
   `Alt+Shift+3`），Portal 解析时同时兼容历史的 DOM `event.code` 格式
   （`ControlLeft+KeyD`）。**两种都要认**：只留一种时，Wayland 下 global_shortcut

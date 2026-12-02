@@ -34,6 +34,11 @@ export interface RecordingSettings {
   language: string
   /** 是否开启流式实时显示（识别过程中把中间结果实时显示在悬浮窗）。默认关闭。 */
   streamingDisplay: boolean
+  /**
+   * Linux：是否在 fcitx5 候选栏显示「录音中 / 转写中」。默认开启。
+   * Wayland 下悬浮窗会抢焦点，状态只能走候选栏；有用户不想要这行字。
+   */
+  showDictationStatus: boolean
 }
 
 /** 第一次读回存储之前用的值。 */
@@ -54,5 +59,6 @@ export function defaultRecordingSettings(): RecordingSettings {
     injectHotwords: false,
     language: '',
     streamingDisplay: false,
+    showDictationStatus: true,
   }
 }

@@ -1566,5 +1566,13 @@
   "keyName.linux.MetaLeft": "左 Super",
   "keyName.linux.MetaRight": "右 Super",
   "fcitx5.statusRecording": "🎤 录音中 {seconds}s",
-  "fcitx5.statusProcessing": "✨ 转写中"
+  "fcitx5.statusProcessing": "✨ 转写中",
+  "settingsNav.linux": "Linux",
+  "linux.title": "Linux 设置",
+  "linux.shortcuts.title": "再次申请快捷键",
+  "linux.shortcuts.desc": "Wayland 下全局快捷键由桌面门户（Portal）管理，绑定存在 KDE 侧。如果之前拒绝过、或在系统设置里清掉了绑定，点这里重新发起一次申请，然后在桌面弹出的对话框里指定组合键。",
+  "linux.shortcuts.button": "重新申请",
+  "linux.shortcuts.done": "已重新发起申请。若桌面弹出了对话框，请在其中完成绑定。",
+  "linux.status.title": "显示听写状态",
+  "linux.status.desc": "在 fcitx5 候选栏显示「录音中 / 转写中」。关闭后不再显示这些提示。"
 }
