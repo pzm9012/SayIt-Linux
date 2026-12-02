@@ -67,10 +67,10 @@ pub struct PortalShortcutBinding {
 
 #[cfg(target_os = "linux")]
 fn read_kde_shortcut_bindings(app_id: &str) -> Vec<PortalShortcutBinding> {
-    let Some(home) = dirs::home_dir() else {
+    let Some(config_dir) = dirs::config_dir() else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(home.join(".config/kglobalshortcutsrc")) else {
+    let Ok(text) = std::fs::read_to_string(config_dir.join("kglobalshortcutsrc")) else {
         return Vec::new();
     };
 

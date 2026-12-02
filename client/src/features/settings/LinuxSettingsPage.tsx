@@ -21,6 +21,7 @@ export default function LinuxSettingsPage() {
   const t = useT()
   /** null = 还没从存储读回，先不渲染开关，避免「默认值 → 已保存值」闪一下 */
   const [showStatus, setShowStatus] = useState<boolean | null>(null)
+  const [stripPeriod, setStripPeriod] = useState<boolean | null>(null)
   const [requested, setRequested] = useState(false)
   const [failed, setFailed] = useState(false)
   /** x11 / wayland；空 = 还没取到。X11 下这张卡没有意义（快捷键是直接抓键）。 */
@@ -42,12 +43,19 @@ export default function LinuxSettingsPage() {
     void getSetting<boolean>('linuxShowDictationStatus', true)
       .then((value) => { if (!cancelled) setShowStatus(Boolean(value)) })
       .catch(() => { if (!cancelled) setShowStatus(true) })
+    void getSetting<boolean>('linuxStripTrailingPeriod', false)
+      .then((value) => { if (!cancelled) setStripPeriod(Boolean(value)) })
+      .catch(() => { if (!cancelled) setStripPeriod(false) })
     void bridge.getPlatformPermissions()
       .then((permissions) => { if (!cancelled) setSessionType(String(permissions?.sessionType || '')) })
       .catch(() => { })
     void refreshBindings()
+    // 用户在 KDE 门户对话框选好键、关闭弹窗后，焦点回到 SayIt 时立刻重读最新绑定。
+    const handleFocus = () => { if (!cancelled) void refreshBindings() }
+    window.addEventListener('focus', handleFocus)
     return () => {
       cancelled = true
+      window.removeEventListener('focus', handleFocus)
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current)
     }
@@ -62,6 +70,15 @@ export default function LinuxSettingsPage() {
       if (!next) await bridge.fcitx5SetStatus('').catch(() => { })
     } catch {
       setShowStatus(!next)
+    }
+  }
+
+  const toggleStripPeriod = async (next: boolean) => {
+    setStripPeriod(next)
+    try {
+      await setSetting('linuxStripTrailingPeriod', next)
+    } catch {
+      setStripPeriod(!next)
     }
   }
 
@@ -148,6 +165,22 @@ export default function LinuxSettingsPage() {
               checked={showStatus ?? true}
               onChange={() => void toggleShowStatus(!(showStatus ?? true))}
               hidden={showStatus === null}
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-6">
+          <div className="flex items-center justify-between gap-6">
+            <div>
+              <p className="text-sm font-medium">{t('linux.stripPeriod.title')}</p>
+              <p className="mt-1 text-xs text-muted-foreground">{t('linux.stripPeriod.desc')}</p>
+            </div>
+            <Switch
+              checked={stripPeriod ?? false}
+              onChange={() => void toggleStripPeriod(!(stripPeriod ?? false))}
+              hidden={stripPeriod === null}
             />
           </div>
         </CardContent>

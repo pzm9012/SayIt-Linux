@@ -1579,5 +1579,7 @@
   "linux.shortcuts.unbound": "not bound",
   "linux.shortcuts.aiCurrent": "AI cleanup: {keys}",
   "linux.shortcuts.x11": "This is an X11 session: shortcuts are grabbed directly by the window system, so no portal request is needed.",
-  "linux.shortcuts.failed": "Request failed, please try again."
+  "linux.shortcuts.failed": "Request failed, please try again.",
+  "linux.stripPeriod.title": "Remove trailing period",
+  "linux.stripPeriod.desc": "Automatically strip a trailing period (。 / .) at the end of recognized text without affecting question marks, exclamation marks, ellipses, or other punctuation."
 }

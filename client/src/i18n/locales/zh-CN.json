@@ -1579,5 +1579,7 @@
   "linux.shortcuts.unbound": "未绑定",
   "linux.shortcuts.aiCurrent": "AI 整理：{keys}",
   "linux.shortcuts.x11": "当前是 X11 会话：快捷键由窗口系统直接抓取，不需要通过桌面门户申请。",
-  "linux.shortcuts.failed": "申请失败，请重试。"
+  "linux.shortcuts.failed": "申请失败，请重试。",
+  "linux.stripPeriod.title": "句尾不保留句号",
+  "linux.stripPeriod.desc": "上屏前自动移除文本末尾的句号（。 / .），问号、感叹号、省略号等其他标点不受影响。"
 }

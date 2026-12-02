@@ -341,6 +341,22 @@ export function stripTrailingPunctuation(text: string): string {
 }
 
 /**
+ * 仅移除文本末尾的句号（中文「。」、全角「．」或单个英文「.」），
+ * 不影响问号、感叹号、逗号、省略号（... / ……）以及句中句号。
+ */
+export function stripTrailingPeriod(text: string): string {
+  if (!text) return text
+  const trimmed = text.replace(/[ \t]+$/, '')
+  if (trimmed.endsWith('。') || trimmed.endsWith('．')) { // i18n-allow: 中文句号
+    return trimmed.replace(/[。．]+$/, '') // i18n-allow: 中文句号
+  }
+  if (trimmed.endsWith('.') && !trimmed.endsWith('..')) {
+    return trimmed.slice(0, -1)
+  }
+  return text
+}
+
+/**
  * 将所有标点符号替换为空格，并折叠多余空格（保留换行）。
  * 保留数字间的小数点（3.14）、百分号（15%）和斜杠（2/5），避免破坏数字规范化的产物。
  */
@@ -451,5 +467,8 @@ export async function applyTextTransforms(
   result = await applyTextReplacements(result)
   if (active('stripTrailingPunctuation')) result = stripTrailingPunctuation(result)
   if (active('punctuationToSpace')) result = replacePunctuationWithSpace(result)
+  // Linux 设置页「句尾不保留句号」：无论是否启用 AI 整理均只移除末尾句号，不影响其他标点。
+  const stripPeriod = await getSetting<boolean>('linuxStripTrailingPeriod', false)
+  if (stripPeriod) result = stripTrailingPeriod(result)
   return result
 }

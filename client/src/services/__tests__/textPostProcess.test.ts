@@ -3,6 +3,7 @@ import {
   convertChineseNumbers,
   normalizeChinesePunctuation,
   restoreHotwordSpacing,
+  stripTrailingPeriod,
   stripTrailingPunctuation,
   replacePunctuationWithSpace,
 } from '../textPostProcess'
@@ -206,6 +207,35 @@ describe('stripTrailingPunctuation', () => {
 
   it('空文本安全', () => {
     expect(stripTrailingPunctuation('')).toBe('')
+  })
+})
+
+describe('stripTrailingPeriod', () => {
+  it('仅移除末尾句号（中文/全角/单个英文句点）', () => {
+    expect(stripTrailingPeriod('今天天气不错。')).toBe('今天天气不错')
+    expect(stripTrailingPeriod('今天天气不错。  ')).toBe('今天天气不错')
+    expect(stripTrailingPeriod('全角句点．')).toBe('全角句点')
+    expect(stripTrailingPeriod('Hello world.')).toBe('Hello world')
+  })
+
+  it('不影响其他标点与省略号', () => {
+    expect(stripTrailingPeriod('真的吗？')).toBe('真的吗？')
+    expect(stripTrailingPeriod('太棒了！')).toBe('太棒了！')
+    expect(stripTrailingPeriod('先这样，')).toBe('先这样，')
+    expect(stripTrailingPeriod('好的...')).toBe('好的...')
+    expect(stripTrailingPeriod('好的……')).toBe('好的……')
+  })
+
+  it('保留正文中间与前序段落的句号', () => {
+    expect(stripTrailingPeriod('第一句。第二句。')).toBe('第一句。第二句')
+    expect(stripTrailingPeriod('第一段。\n第二段。')).toBe('第一段。\n第二段')
+    expect(stripTrailingPeriod('第一段。\n第二段？')).toBe('第一段。\n第二段？')
+  })
+
+  it('空文本与无句号结尾保持原样', () => {
+    expect(stripTrailingPeriod('')).toBe('')
+    expect(stripTrailingPeriod('没有标点')).toBe('没有标点')
+    expect(stripTrailingPeriod('保留尾部空格 ')).toBe('保留尾部空格 ')
   })
 })
 
