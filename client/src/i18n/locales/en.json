@@ -1577,5 +1577,7 @@
   "linux.status.desc": "Show “recording / transcribing” in the Fcitx 5 candidate bar. Turn off to hide these hints.",
   "linux.shortcuts.current": "Current shortcut: {keys}",
   "linux.shortcuts.unbound": "not bound",
-  "linux.shortcuts.aiCurrent": "AI cleanup: {keys}"
+  "linux.shortcuts.aiCurrent": "AI cleanup: {keys}",
+  "linux.shortcuts.x11": "This is an X11 session: shortcuts are grabbed directly by the window system, so no portal request is needed.",
+  "linux.shortcuts.failed": "Request failed, please try again."
 }

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
 import { Card, CardContent } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { useT } from '@/i18n/useT'
 import * as bridge from '@/services/bridge'
 import { refreshRecorderSettings } from '@/services/recorder'
 import { getSetting, setSetting } from '@/services/store'
-import { invoke } from '@tauri-apps/api/core'
 
 /**
  * Linux 专属设置页。
@@ -22,8 +22,13 @@ export default function LinuxSettingsPage() {
   /** null = 还没从存储读回，先不渲染开关，避免「默认值 → 已保存值」闪一下 */
   const [showStatus, setShowStatus] = useState<boolean | null>(null)
   const [requested, setRequested] = useState(false)
+  const [failed, setFailed] = useState(false)
+  /** x11 / wayland；空 = 还没取到。X11 下这张卡没有意义（快捷键是直接抓键）。 */
+  const [sessionType, setSessionType] = useState('')
   /** Portal 侧实际绑定的组合键：id → 人类可读的键（空串 = 未绑定）。 */
   const [bindings, setBindings] = useState<Record<string, string>>({})
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const refreshBindings = async () => {
     const list = await invoke<{ id: string; keys: string }[]>('portal_shortcut_bindings').catch(() => [])
@@ -37,12 +42,18 @@ export default function LinuxSettingsPage() {
     void getSetting<boolean>('linuxShowDictationStatus', true)
       .then((value) => { if (!cancelled) setShowStatus(Boolean(value)) })
       .catch(() => { if (!cancelled) setShowStatus(true) })
+    void bridge.getPlatformPermissions()
+      .then((permissions) => { if (!cancelled) setSessionType(String(permissions?.sessionType || '')) })
+      .catch(() => { })
     void refreshBindings()
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+      if (hintTimerRef.current) clearTimeout(hintTimerRef.current)
+    }
   }, [])
 
   const toggleShowStatus = async (next: boolean) => {
-    const previous = showStatus
     setShowStatus(next)
     try {
       await setSetting('linuxShowDictationStatus', next)
@@ -50,18 +61,32 @@ export default function LinuxSettingsPage() {
       // 关掉时把候选栏里残留的「录音中 / 转写中」清掉，否则会一直挂着上一次的字。
       if (!next) await bridge.fcitx5SetStatus('').catch(() => { })
     } catch {
-      setShowStatus(previous)
+      setShowStatus(!next)
     }
   }
 
   const requestShortcuts = async () => {
     // reapply_shortcuts：先通过 KGlobalAccel 清掉 KDE 侧旧绑定（否则门户认为已经绑好、
     // 直接返回不弹窗），再重配键盘钩子并重建 Portal session。
-    await invoke('reapply_shortcuts').catch(() => { })
+    setRequested(false)
+    setFailed(false)
+    try {
+      await invoke('reapply_shortcuts')
+    } catch {
+      setFailed(true)
+      return
+    }
     setRequested(true)
-    // 绑定要等用户在门户对话框里确认后才写回，这里先刷新一次（会显示未绑定）。
-    void refreshBindings()
+    // 提示几秒后自动消失，切走再回来不会一直挂着。
+    if (hintTimerRef.current) clearTimeout(hintTimerRef.current)
+    hintTimerRef.current = setTimeout(() => setRequested(false), 6000)
+    // 重绑是异步派发到主线程的，立刻刷新读到的是旧值（通常显示未绑定）；
+    // 等门户把新绑定写回后再读一次。
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+    refreshTimerRef.current = setTimeout(() => { void refreshBindings() }, 1500)
   }
+
+  const isX11 = sessionType === 'x11'
 
   const hfKeys = bindings['toggle-hands-free'] ?? ''
   const aiKeys = bindings['toggle-ai-cleanup'] ?? ''
@@ -70,21 +95,29 @@ export default function LinuxSettingsPage() {
     <div className="space-y-6 p-6">
       <h1 className="text-xl font-semibold">{t('linux.title')}</h1>
 
-      <Card>
-        <CardContent className="p-6">
-          <div className="flex items-start justify-between gap-6">
-            <div>
-              <p className="text-sm font-medium">{t('linux.shortcuts.title')}</p>
-              <p className="mt-1 text-xs text-muted-foreground">{t('linux.shortcuts.desc')}</p>
-              <p className="mt-2 text-sm">
-                {t('linux.shortcuts.current', {
-                  keys: hfKeys || t('linux.shortcuts.unbound'),
-                })}
-              </p>
-              {aiKeys && (
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {t('linux.shortcuts.aiCurrent', { keys: aiKeys })}
+      {isX11 ? (
+        <Card>
+          <CardContent className="p-6">
+            <p className="text-sm font-medium">{t('linux.shortcuts.title')}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{t('linux.shortcuts.x11')}</p>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <CardContent className="p-6">
+            <div className="flex items-start justify-between gap-6">
+              <div>
+                <p className="text-sm font-medium">{t('linux.shortcuts.title')}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{t('linux.shortcuts.desc')}</p>
+                <p className="mt-2 text-sm">
+                  {t('linux.shortcuts.current', {
+                    keys: hfKeys || t('linux.shortcuts.unbound'),
+                  })}
                 </p>
+                {aiKeys && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t('linux.shortcuts.aiCurrent', { keys: aiKeys })}
+                  </p>
               )}
             </div>
             <button
@@ -97,8 +130,12 @@ export default function LinuxSettingsPage() {
           {requested && (
             <p className="mt-3 text-xs text-muted-foreground">{t('linux.shortcuts.done')}</p>
           )}
+          {failed && (
+            <p className="mt-3 text-xs text-destructive">{t('linux.shortcuts.failed')}</p>
+          )}
         </CardContent>
       </Card>
+      )}
 
       <Card>
         <CardContent className="p-6">

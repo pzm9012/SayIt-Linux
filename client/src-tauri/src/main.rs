@@ -853,17 +853,31 @@ fn main() {
                 let storage: tauri::State<Storage> = app.state();
                 let autostart = app.autolaunch();
                 // 自愈：被 dev 构建改写过、或安装路径变了时，按当前 exe 重写一次。
-                // 只在 Linux 上做（Windows/macOS 的自启项按安装路径稳定，不必每次重写）。
+                // 只在 Linux 上做（Windows/macOS 的自启项按安装路径稳定）。
+                // 比对上次注册的 exe，路径没变就不重写——否则每次启动都要写一遍
+                // desktop 文件、刷一条日志。
                 #[cfg(target_os = "linux")]
                 if autostart.is_enabled().unwrap_or(false) {
-                    let _ = autostart.disable();
-                    let _ = autostart.enable();
-                    log::info!("Auto-launch re-registered for current executable");
+                    let current = std::env::current_exe()
+                        .ok()
+                        .map(|p| p.to_string_lossy().to_string());
+                    let registered = storage.get("autoLaunchExe", None);
+                    if registered.as_str() != current.as_deref() {
+                        let _ = autostart.disable();
+                        let _ = autostart.enable();
+                        if let Some(path) = &current {
+                            let _ = storage.set("autoLaunchExe", &serde_json::json!(path));
+                        }
+                        log::info!("Auto-launch re-registered for current executable");
+                    }
                 }
                 let already_set = storage.get("autoLaunchInitialized", None);
                 if already_set.is_null() || already_set.as_str() == Some("") {
                     // 首次运行，注册开机自启并标记（新注册已带 --minimized 参数）
                     let _ = autostart.enable();
+                    if let Ok(path) = std::env::current_exe() {
+                        let _ = storage.set("autoLaunchExe", &serde_json::json!(path.to_string_lossy()));
+                    }
                     let flag = serde_json::json!("true");
                     let _ = storage.set("autoLaunchInitialized", &flag);
                     let _ = storage.set("autoLaunchArgsMigrated", &flag);

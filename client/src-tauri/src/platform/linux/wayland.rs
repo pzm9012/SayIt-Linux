@@ -355,16 +355,20 @@ pub async fn forget_kde_bindings(app_id: &str) -> Result<usize, String> {
         .map_err(|e| format!("session bus connect: {e}"))?;
     let mut cleared = 0;
     for id in [SHORTCUT_HANDS_FREE, SHORTCUT_AI_CLEANUP] {
-        let reply = conn
-            .call_method(
+        // KGlobalAccel 卡住时不能让「重新申请」的 invoke 一直挂着（按钮会一直转）。
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_millis(1500),
+            conn.call_method(
                 Some("org.kde.kglobalaccel"),
                 "/kglobalaccel",
                 Some("org.kde.KGlobalAccel"),
                 "unregister",
                 &(app_id, id),
-            )
-            .await
-            .map_err(|e| format!("unregister {id}: {e}"))?;
+            ),
+        )
+        .await
+        .map_err(|_| format!("unregister {id}: timeout"))?
+        .map_err(|e| format!("unregister {id}: {e}"))?;
         let removed: bool = reply.body().deserialize().unwrap_or(false);
         if removed {
             cleared += 1;

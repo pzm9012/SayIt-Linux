@@ -1577,5 +1577,7 @@
   "linux.status.desc": "在 Fcitx 5 候选栏显示「录音中 / 转写中」。关闭后不再显示这些提示。",
   "linux.shortcuts.current": "当前快捷键：{keys}",
   "linux.shortcuts.unbound": "未绑定",
-  "linux.shortcuts.aiCurrent": "AI 整理：{keys}"
+  "linux.shortcuts.aiCurrent": "AI 整理：{keys}",
+  "linux.shortcuts.x11": "当前是 X11 会话：快捷键由窗口系统直接抓取，不需要通过桌面门户申请。",
+  "linux.shortcuts.failed": "申请失败，请重试。"
 }
