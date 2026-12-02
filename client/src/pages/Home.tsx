@@ -3,7 +3,6 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Mic, Clock, Type, Zap } from 'lucide-react'
 import { getStats, type Stats, getSetting } from '@/services/store'
 import { SHORTCUTS_CHANGED_EVENT, listen } from '@/services/bridge'
-import FeedbackSection from '@/components/FeedbackSection'
 import NoticeBanner from '@/components/NoticeBanner'
 import ServerAiBanner from '@/components/ServerAiBanner'
 import { displayShortcut } from '@/lib/shortcutKeys'
@@ -161,9 +160,9 @@ export default function Home() {
         ))}
       </div>
 
-      <div className="mt-6">
-        <FeedbackSection />
-      </div>
+      {/* 意见反馈入口已移除：本仓库是 Linux 移植版，反馈会发到上游服务器，
+          Linux 特有的问题不该进上游的反馈队列。组件与 services/feedback 仍保留
+          （不再被打包），需要恢复时把上面这段和 import 加回来即可。 */}
     </div>
   )
 }

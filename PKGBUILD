@@ -14,7 +14,7 @@
 
 pkgname=sayit
 pkgver=0.2.7
-pkgrel=4
+pkgrel=5
 pkgdesc="SayIt - 随口说，出色写。语音输入，AI 润色"
 arch=('x86_64')
 url="https://github.com/pzm9012/SayIt-Linux"
