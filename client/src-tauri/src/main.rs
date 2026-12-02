@@ -961,6 +961,8 @@ fn main() {
             commands::permissions::open_privacy_settings,
             // Shortcuts
             commands::shortcuts::shortcuts_changed,
+            commands::shortcuts::portal_shortcut_bindings,
+            commands::shortcuts::reapply_shortcuts,
             commands::shortcuts::test_shortcut,
             commands::shortcuts::get_ptt_physical_key_states,
             commands::shortcuts::set_escape_action_mode,

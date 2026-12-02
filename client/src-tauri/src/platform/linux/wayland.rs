@@ -344,6 +344,35 @@ fn spawn_portal_loop(
 ///
 /// 只收「已经算好的」shortcut 计划：绑定哪些、带不带首选触发键由调用方决定，
 /// 这里不关心设置字符串本身（日志由调用方打）。
+/// 让 KDE 忘掉本应用已经绑定的全局快捷键。
+///
+/// Portal 的 `BindShortcuts` 对「已经绑过」的 shortcut id 不会再弹窗（KDE 把绑定
+/// 持久化在 `kglobalshortcutsrc` 里），所以「再次申请快捷键」必须先通过 KGlobalAccel
+/// 删掉旧条目，否则用户点完什么都看不到。只影响本应用自己的两个 id。
+pub async fn forget_kde_bindings(app_id: &str) -> Result<usize, String> {
+    let conn = zbus::Connection::session()
+        .await
+        .map_err(|e| format!("session bus connect: {e}"))?;
+    let mut cleared = 0;
+    for id in [SHORTCUT_HANDS_FREE, SHORTCUT_AI_CLEANUP] {
+        let reply = conn
+            .call_method(
+                Some("org.kde.kglobalaccel"),
+                "/kglobalaccel",
+                Some("org.kde.KGlobalAccel"),
+                "unregister",
+                &(app_id, id),
+            )
+            .await
+            .map_err(|e| format!("unregister {id}: {e}"))?;
+        let removed: bool = reply.body().deserialize().unwrap_or(false);
+        if removed {
+            cleared += 1;
+        }
+    }
+    Ok(cleared)
+}
+
 async fn run_portal_session(
     app: &tauri::AppHandle,
     shortcuts: Vec<NewShortcut>,

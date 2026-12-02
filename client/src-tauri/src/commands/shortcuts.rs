@@ -1,5 +1,5 @@
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use crate::keyboard::KeyboardHookManager;
 use crate::storage::Storage;
 
@@ -51,6 +51,102 @@ pub fn shortcuts_changed(
 
     // 重新注册所有 global_shortcut（免提组合键 + 各润色模式切换快捷键）
     register_all_global_shortcuts(&app, storage.inner());
+}
+
+/// Portal 侧当前实际绑定的快捷键（读 KDE 的 `kglobalshortcutsrc`）。
+///
+/// 只用于设置页展示「当前快捷键」：真正生效的是 KDE 里的绑定，而不是应用里请求的
+/// 那个键（两者可能不同——用户可以在门户对话框里改成别的组合）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortalShortcutBinding {
+    pub id: String,
+    /// 人类可读的组合键；空串 = 未绑定。
+    pub keys: String,
+}
+
+#[cfg(target_os = "linux")]
+fn read_kde_shortcut_bindings(app_id: &str) -> Vec<PortalShortcutBinding> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(home.join(".config/kglobalshortcutsrc")) else {
+        return Vec::new();
+    };
+
+    let mut in_section = false;
+    let mut bindings = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_section = line.trim_matches(['[', ']']) == app_id;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !matches!(key, "toggle-hands-free" | "toggle-ai-cleanup") {
+            continue;
+        }
+        // KConfig 的值形如 `当前键,默认键,描述`；描述里可能有逗号，只取第一段。
+        let current = value.split(',').next().unwrap_or("").trim();
+        let keys = if current.is_empty() || current.eq_ignore_ascii_case("none") {
+            String::new()
+        } else {
+            current.replace('\t', " / ")
+        };
+        bindings.push(PortalShortcutBinding {
+            id: key.to_string(),
+            keys,
+        });
+    }
+    bindings
+}
+
+#[tauri::command]
+pub async fn portal_shortcut_bindings(app: AppHandle) -> Vec<PortalShortcutBinding> {
+    #[cfg(target_os = "linux")]
+    {
+        let app_id = app.config().identifier.clone();
+        tauri::async_runtime::spawn_blocking(move || read_kde_shortcut_bindings(&app_id))
+            .await
+            .unwrap_or_default()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Vec::new()
+    }
+}
+
+/// 「再次申请快捷键」：先让 KDE 忘掉旧绑定，再走一遍完整的重配流程。
+///
+/// 不先清绑定的后果是门户认为「已经绑好了」，直接返回、不弹窗——用户点完按钮
+/// 什么都不会发生（这正是之前的表现）。
+#[tauri::command]
+pub async fn reapply_shortcuts(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let app_id = app.config().identifier.clone();
+        match crate::platform::linux::wayland::forget_kde_bindings(&app_id).await {
+            Ok(cleared) => log::info!("[portal] cleared {cleared} KDE bindings before re-request"),
+            // 非 KDE 桌面没有 KGlobalAccel：清不掉也不影响后面的重绑
+            Err(error) => log::warn!("[portal] could not clear KDE bindings: {error}"),
+        }
+    }
+    // 重配钩子（X11 抓取 / Portal 重建）保持和原来一样在主线程上执行：
+    // 这条路径以前是同步命令，改成 async 后命令体会跑在 worker 线程上。
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let storage = handle.state::<Storage>();
+        let hook = handle.state::<KeyboardHookManager>();
+        shortcuts_changed(handle.clone(), storage, hook);
+    })
+    .map_err(|e| format!("schedule shortcut reapply: {e}"))?;
+    Ok(())
 }
 
 /// 语音翻译 / 随便问的快捷键：(快捷键, 发给前端的事件)。设了就是开启，留空就是关闭。

@@ -1574,5 +1574,8 @@
   "linux.shortcuts.button": "重新申请",
   "linux.shortcuts.done": "已重新发起申请。若桌面弹出了对话框，请在其中完成绑定。",
   "linux.status.title": "显示听写状态",
-  "linux.status.desc": "在 fcitx5 候选栏显示「录音中 / 转写中」。关闭后不再显示这些提示。"
+  "linux.status.desc": "在 Fcitx 5 候选栏显示「录音中 / 转写中」。关闭后不再显示这些提示。",
+  "linux.shortcuts.current": "当前快捷键：{keys}",
+  "linux.shortcuts.unbound": "未绑定",
+  "linux.shortcuts.aiCurrent": "AI 整理：{keys}"
 }
