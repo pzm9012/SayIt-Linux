@@ -505,10 +505,18 @@ export class RecorderOrchestrator {
     // 原生采集异常结束：采集线程没了，但这一代仍停在 recording。收掉它并提示，
     // 否则界面会一直挂着等用户手动停（旧实现在拔麦后就是这样）。
     void bridge.onNativeCaptureEnded((reason) => {
-      if (this.state !== 'recording') return
       addRuntimeEvent('error', 'recorder', 'Native capture ended unexpectedly', { reason })
-      this.overlayService.showError(t('recorder.microphoneUnavailable'))
-      void this.stopRecording()
+      if (this.state === 'recording') {
+        this.overlayService.showError(t('recorder.microphoneUnavailable'))
+        void this.stopRecording()
+        return
+      }
+      // 启动窗口（startCapture 已成功、`transition('recording')` 还没跑）里 state 仍是
+      // idle，但采集已经死了。交给启动流程在 captureReady 之后自己收尾，否则这一代
+      // 会带着一个已死的采集进入 recording。
+      if (this.startRecordingLock) {
+        this.run.pendingStopWhileStarting = true
+      }
     })
 
     bridge.onEscapeAction(({ mode, token }) => {

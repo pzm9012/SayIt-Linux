@@ -137,10 +137,6 @@ export function computeBarsFromPCM(
 }
 
 /**
- * Draw centered vertical bars from time-domain audio data.
- * Uses AGC: quiet speech gets amplified, loud speech gets compressed.
- */
-/**
  * 把一帧 16-bit PCM 画成居中的柱状波形。
  *
  * 设置页的「测试麦克风」用它：原生采集给的是原始 PCM，没有 AnalyserNode 可画，
@@ -177,6 +173,10 @@ export function drawPCMBars(
   }
 }
 
+/**
+ * Draw centered vertical bars from time-domain audio data.
+ * Uses AGC: quiet speech gets amplified, loud speech gets compressed.
+ */
 export function drawBars(
   ctx: CanvasRenderingContext2D,
   analyser: AnalyserNode,

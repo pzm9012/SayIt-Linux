@@ -301,15 +301,28 @@ export default function GeneralSettingsPage() {
           return
         }
 
+        let unlisten: (() => void) | null = null
+        const finish = () => {
+          unlisten?.()
+          unlisten = null
+          void stopCapture().finally(() => setTesting(false))
+        }
+
         testTimersRef.current.interval = setInterval(() => {
           if (!sawNonZeroSignal) setVolumeLevel('silent')
           else if (peakRms < 0.02) setVolumeLevel('low')
           else setVolumeLevel('normal')
         }, 500)
 
-        armTestTimers(() => {
-          void stopCapture().finally(() => setTesting(false))
+        // 试音期间拔麦：波形会停住但界面没有任何反馈，这里收尾并提示失败。
+        unlisten = bridge.onNativeCaptureEnded(() => {
+          if (unmountedRef.current) return
+          setMicError(t('mic.error.failed'))
+          setVolumeLevel('idle')
+          finish()
         })
+
+        armTestTimers(finish)
         return
       }
 

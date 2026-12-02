@@ -313,6 +313,12 @@ maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的�
 
 ## 七、排障
 
+- **开机后主窗空白 / 显示 Connection refused**：先看
+  `~/.config/autostart/SayIt.desktop` 的 `Exec=`——若指向
+  `…/target/debug/sayit`，说明自启项是被**开发构建**注册的（插件注册的是
+  `current_exe()`），那个二进制跑在 dev 模式，webview 会去连 `localhost:1420`。
+  现在 dev 构建不再写自启项，release 启动时会按当前 exe 重写一次；也可以手动改回
+  `Exec=/usr/bin/sayit --minimized`。
 - **采集中途断开**：日志里搜 `native-capture-ended`；同一行会带 `parec`/`pw-record`
   的 stderr 尾部（`Invalid device`、`pa_stream_connect_record failed` 之类），
   前端收到即结束本次录音。

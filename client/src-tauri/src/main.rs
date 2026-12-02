@@ -843,10 +843,23 @@ fn main() {
             }
 
             // 首次安装时自动启用开机自启（仅执行一次）
-            {
+            //
+            // **dev 构建不碰自启项**：插件的 `enable()` 注册的是 `current_exe()`，在开发
+            // 树上就是 target/debug/sayit。那个二进制是 dev 模式（webview 去连
+            // localhost:1420），一旦被写进 ~/.config/autostart，开机自启就变成一个白屏
+            // 窗口——这正是「开机后主窗内容加载不出来」的成因。
+            if !cfg!(debug_assertions) {
                 use tauri_plugin_autostart::ManagerExt;
                 let storage: tauri::State<Storage> = app.state();
                 let autostart = app.autolaunch();
+                // 自愈：被 dev 构建改写过、或安装路径变了时，按当前 exe 重写一次。
+                // 只在 Linux 上做（Windows/macOS 的自启项按安装路径稳定，不必每次重写）。
+                #[cfg(target_os = "linux")]
+                if autostart.is_enabled().unwrap_or(false) {
+                    let _ = autostart.disable();
+                    let _ = autostart.enable();
+                    log::info!("Auto-launch re-registered for current executable");
+                }
                 let already_set = storage.get("autoLaunchInitialized", None);
                 if already_set.is_null() || already_set.as_str() == Some("") {
                     // 首次运行，注册开机自启并标记（新注册已带 --minimized 参数）
