@@ -237,7 +237,7 @@ function HotwordDeliveryNotice({ hotwordCount }: { hotwordCount: number }) {
     ? 'text-muted-foreground'
     : state.ui === 'undecided'
       ? 'text-muted-foreground'
-      : 'text-amber-500'
+      : 'text-warning-strong'
 
   return (
     <div className={cn('mb-4 -mt-1 space-y-1 text-xs leading-relaxed', tone)}>
@@ -265,7 +265,7 @@ function HotwordDeliveryNotice({ hotwordCount }: { hotwordCount: number }) {
           clientCap 已经是**当前路径**上那份（见 expectedClientCap）—— 按 provider 取
           一个数会让 OpenAI live 关掉字幕时同时显示"不发送"和"最多发 100 个"。 */}
       {state.clientCap !== null && hotwordCount > state.clientCap && (
-        <p className="text-amber-500">
+        <p className="text-warning-strong">
           <RichText text={t('dict.delivery.clientCap', { cap: state.clientCap, count: hotwordCount })} />
         </p>
       )}
@@ -378,7 +378,7 @@ function HotwordSupportTable({ onClose }: { onClose: () => void }) {
   )
   const stateClass = (state: HotwordUiState) => state === 'sent'
     ? 'text-foreground'
-    : state === 'not_sent' ? 'text-amber-500' : 'text-muted-foreground'
+    : state === 'not_sent' ? 'text-warning-strong' : 'text-muted-foreground'
 
   /** 这一行的「热词」列怎么写：两条路径结论不同的那几家必须分开说。 */
   const renderState = (row: SupportRow) => {
@@ -426,7 +426,7 @@ function HotwordSupportTable({ onClose }: { onClose: () => void }) {
       </p>
 
       {failed && (
-        <p className="mt-4 text-xs text-amber-500">{t('dict.table.unavailable')}</p>
+        <p className="mt-4 text-xs text-warning-strong">{t('dict.table.unavailable')}</p>
       )}
 
       {rows && (
@@ -637,14 +637,14 @@ export default function Dictionary() {
           <HotwordDeliveryNotice hotwordCount={hotwords.length} />
 
           {hotwords.length > HOTWORD_SOFT_LIMIT && !warnDismissed && (
-            <div className="mb-4 -mt-2 flex items-start gap-2 text-xs text-amber-500">
+            <div className="mb-4 -mt-2 flex items-start gap-2 text-xs text-warning-strong">
               <p>
                 <RichText text={t('dict.countHint', { count: hotwords.length })} />
               </p>
               <button
                 type="button"
                 onClick={() => setWarnDismissed(true)}
-                className="shrink-0 rounded p-0.5 text-amber-500/70 transition-colors hover:bg-amber-500/10 hover:text-amber-500"
+                className="shrink-0 rounded p-0.5 text-warning-strong/70 transition-colors hover:bg-warning/10 hover:text-warning-strong"
                 aria-label={t('dict.dismissHint')}
               >
                 <X className="h-3 w-3" />

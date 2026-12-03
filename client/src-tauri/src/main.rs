@@ -194,10 +194,12 @@ fn notify_storage_recovery(recovery: storage::StorageRecovery) {
 /// 主窗的图标和 WebView2 事件处理器（麦克风权限、证书、渲染进程崩溃）。
 /// 启动时和主窗被重建时都要走一遍。
 fn prepare_main_window(app: &tauri::AppHandle, main_window: &tauri::WebviewWindow) {
+    // 按已保存的主题设置主窗口初始原生外观，避免冷启动及重建时原生菜单/滚动条闪错主题。
+    // `'auto'` / 未设置返回 `None`，保持跟随系统外观。
+    let saved_theme = app.state::<Storage>().get("theme", None);
+    let _ = main_window.set_theme(commands::system::resolve_initial_window_theme(&saved_theme));
     // macOS：没有 WebView2 那几个处理器；麦克风授权由 wry 的 WKUIDelegate 默认放行，
     // 后台节流在 tauri.macos.conf.json 里用 backgroundThrottling 关掉。
-    #[cfg(not(target_os = "windows"))]
-    let _ = app;
     // Linux：WebKitGTK 的 wry 后端没处理 permission-request 信号，getUserMedia 会被
     // WebKit 默认拒绝（录音无声）。挂 UserMedia 放行处理器，必须在窗口显示前调用。
     #[cfg(target_os = "linux")]
@@ -737,10 +739,13 @@ fn main() {
             // 把 SayIt 当普通应用不带参数地拉起来（那样主窗口会在登录后弹出来，见 appkit.rs）。
             #[cfg(target_os = "macos")]
             platform::macos::appkit::disable_relaunch_on_login();
-            // Linux：连 fcitx5-sayit 桥（订阅 HotkeyTriggered → Esc 取消）。插件未装/未运行
-            // 时不阻塞启动，inject/context 会回落剪贴板粘贴与空上下文。
+            // Linux：连 fcitx5-sayit 桥（订阅 HotkeyTriggered → Esc 取消）与 Portal 系统主题监听。
+            // 插件未装/未运行时不阻塞启动，inject/context 会回落剪贴板粘贴与空上下文。
             #[cfg(target_os = "linux")]
-            platform::linux::fcitx5::init(app.handle().clone());
+            {
+                platform::linux::fcitx5::init(app.handle().clone());
+                platform::linux::theme::start_theme_watcher(app.handle().clone());
+            }
             // SayIt's main window and lazy overlay share one WebView2 user-data directory.
             // Per-window browser arguments violate WebView2's environment compatibility
             // contract. Fail loudly during startup instead of leaving a half-working app
@@ -937,6 +942,7 @@ fn main() {
             // System
             commands::system::get_client_runtime_info,
             commands::system::get_system_ui_language,
+            commands::system::get_system_theme,
             commands::system::get_auto_launch,
             commands::system::set_auto_launch,
             commands::system::install_downloaded_update,

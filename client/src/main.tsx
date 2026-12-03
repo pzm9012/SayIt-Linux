@@ -8,6 +8,7 @@ import { addRuntimeEvent } from './services/debugLog'
 import { initRuntimeConfig } from './services/runtimeConfig'
 import { initProviderFromStore } from './services/transcription'
 import { initLanguage, initLocaleDefaults } from './stores/language'
+import { initTheme } from './stores/theme'
 import { upgradeRetiredAiModelsOnStartup } from './features/settings/aiProfileStore'
 import { IS_MAC } from './lib/platform'
 import { installMacWebviewBehavior } from './lib/macWebview'
@@ -32,7 +33,8 @@ window.addEventListener('unhandledrejection', (event) => {
 
 async function bootstrap() {
   await initRuntimeConfig()
-  // 必须在 render 之前 await：否则首帧会用默认语言画一遍再跳，冷启动能看见闪动。
+  // 必须在 render 之前 await：否则首帧会用默认语言/默认主题画一遍再跳，冷启动能看见闪动。
+  await initTheme()
   const locale = await initLanguage()
   await initLocaleDefaults(locale)
   // 录音链路只读运行时键，旧模型名要在第一次录音之前换掉（见函数注释）

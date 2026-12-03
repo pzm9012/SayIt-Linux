@@ -148,7 +148,7 @@ export default function LinuxSettingsPage() {
             <p className="mt-3 text-xs text-muted-foreground">{t('linux.shortcuts.done')}</p>
           )}
           {failed && (
-            <p className="mt-3 text-xs text-destructive">{t('linux.shortcuts.failed')}</p>
+            <p className="mt-3 text-xs text-destructive-strong">{t('linux.shortcuts.failed')}</p>
           )}
         </CardContent>
       </Card>

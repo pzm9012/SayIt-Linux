@@ -40,8 +40,8 @@ export default function ServerAiBanner() {
 
   if (availability.switchedTo !== null) {
     return (
-      <div className="mb-6 flex items-start gap-3 rounded-xl border border-blue-500/40 bg-blue-500/10 px-4 py-3.5">
-        <Info className="mt-0.5 h-5 w-5 shrink-0 text-blue-500" />
+      <div className="mb-6 flex items-start gap-3 rounded-xl border border-info/40 bg-info/10 px-4 py-3.5">
+        <Info className="mt-0.5 h-5 w-5 shrink-0 text-info-strong" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-foreground">{t('serverAi.switchedTitle')}</p>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -57,8 +57,8 @@ export default function ServerAiBanner() {
   if (!aiEnabled || getRuntimeServerAiSource() !== 'managed') return null
 
   return (
-    <div className="mb-6 flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3.5">
-      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+    <div className="mb-6 flex items-start gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3.5">
+      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning-strong" />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold text-foreground">{t('serverAi.unavailableTitle')}</p>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t('serverAi.unavailableBody')}</p>

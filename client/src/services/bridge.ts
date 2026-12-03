@@ -233,6 +233,21 @@ export function getSystemUiLanguage() {
   return invoke<string>('get_system_ui_language')
 }
 
+export const SYSTEM_THEME_CHANGED_EVENT = 'system-theme-changed'
+
+export interface SystemThemeChangedPayload {
+  scheme: 'light' | 'dark'
+  source: 'portal' | 'window'
+}
+
+/**
+ * 查询当前系统深浅色偏好（`"light"` | `"dark"` | `null`）。
+ * Linux 下优先读取 XDG Desktop Portal；其余平台或无偏好时回退主窗口主题。
+ */
+export function getSystemTheme() {
+  return invoke<'light' | 'dark' | null>('get_system_theme')
+}
+
 export function copyText(text: string) {
   return invoke('copy_text', { text })
 }

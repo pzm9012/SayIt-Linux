@@ -100,10 +100,10 @@ export function buildPTTHoldPairs(eventsAsc: PTTTimelineEvent[]): PTTHoldPair[] 
 }
 
 export function getPTTBadgeTone(kind: PTTEventKind) {
-  if (kind === 'down') return 'border-emerald-200 bg-emerald-50 text-emerald-700'
-  if (kind === 'up') return 'border-sky-200 bg-sky-50 text-sky-700'
-  if (kind === 'toggle') return 'border-violet-200 bg-violet-50 text-violet-700'
-  return 'border-amber-200 bg-amber-50 text-amber-700'
+  if (kind === 'down') return 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+  if (kind === 'up') return 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300'
+  if (kind === 'toggle') return 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300'
+  return 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
 }
 
 export function getPTTLabel(kind: PTTEventKind) {

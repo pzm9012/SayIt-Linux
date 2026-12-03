@@ -111,10 +111,10 @@ windows = { version = "0.58", features = [
   "Win32_Media_Audio_Endpoints",
 ] }
 # 与 tauri/wry 内部同版本，用于挂 WebView2 的 PermissionRequested 处理器（把麦克风置为持久授权）
-webview2-com = "0.38"
+webview2-com = "0.39"
 # webview2-com 0.38 用的 COM 基础类型（Interface::cast、PWSTR）。上面的 windows 0.58 是另一套类型，
 # 不能混用；挂 ServerCertificateErrorDetected 时要把 ICoreWebView2 cast 成 ICoreWebView2_14。
-windows-core = "0.61"
+windows-core = "0.62"
 
 # TLS 后端按平台分段（not(linux) 与 linux 两个段互斥，features 不会互相合并）：
 # Windows/macOS 保持 native-tls（schannel / Security.framework）现状不动；

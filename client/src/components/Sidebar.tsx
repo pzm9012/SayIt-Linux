@@ -1,11 +1,13 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import { useSlidingIndicator } from '@/components/ui/useSlidingIndicator'
-import { Home, Clock, BookOpen, Settings, Info, Wifi, WifiOff, Cpu, Cloud, AudioLines, Sparkles, Wand2 } from 'lucide-react'
+import { Home, Clock, BookOpen, Settings, Info, Wifi, WifiOff, Cpu, Cloud, AudioLines, Sparkles, Wand2, Monitor, Moon, Sun } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useConnectionStatus } from '@/hooks/useConnectionStatus'
 import { getModeStatus, refreshModeStatus, subscribeModeStatus } from '@/stores/modeStatus'
+import { cycleQuickTheme, getThemeSnapshot, subscribeTheme } from '@/stores/theme'
+import { getTheme } from '@/themes'
 import { hasPendingUpdate } from '@/features/update/autoUpdate'
 import { useUpdateState } from '@/features/update/useUpdateState'
 import type { TranslationKey } from '@/i18n'
@@ -99,6 +101,29 @@ function IconOnlyNavItem({
   )
 }
 
+function ThemeQuickToggle() {
+  const t = useT()
+  const { preference, activeThemeId } = useSyncExternalStore(subscribeTheme, getThemeSnapshot)
+  const activeName = getTheme(activeThemeId).name
+  const label = preference === 'auto'
+    ? t('sidebar.themeToggleAuto', { theme: activeName })
+    : t('sidebar.themeToggle', { theme: activeName })
+  const Icon = preference === 'auto' ? Monitor : preference === 'dark' ? Moon : Sun
+
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={() => void cycleQuickTheme()}
+        className="flex items-center justify-center rounded-lg p-2 text-sidebar-text transition-colors hover:bg-sidebar-item-hover hover:text-sidebar-text-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Icon className="h-4 w-4" aria-hidden />
+      </button>
+    </Tooltip>
+  )
+}
+
 /**
  * 侧栏底部那排图标。
  *
@@ -122,21 +147,24 @@ function FooterIcons() {
   const indicatorRef = useSlidingIndicator(groupRef, pathname, { activeSelector: '[aria-current="page"]' })
 
   return (
-    <div ref={groupRef} className="relative flex items-center gap-1">
-      <span ref={indicatorRef} aria-hidden className="sliding-indicator rounded-lg bg-sidebar-item-active" />
-      {footerNavItems.map(({ to, icon, labelKey }) => {
-        const highlight = updateReady && to === '/about'
-        return (
-          <IconOnlyNavItem
-            key={to}
-            to={to}
-            icon={icon}
-            label={highlight ? t('update.aboutTooltip', { version: nextVersion }) : t(labelKey)}
-            iconClassName={highlight ? 'text-success animate-pulse' : undefined}
-          />
-        )
-      })}
-      <ModeIndicator />
+    <div className="flex items-center justify-between">
+      <div ref={groupRef} className="relative flex items-center gap-1">
+        <span ref={indicatorRef} aria-hidden className="sliding-indicator rounded-lg bg-sidebar-item-active" />
+        {footerNavItems.map(({ to, icon, labelKey }) => {
+          const highlight = updateReady && to === '/about'
+          return (
+            <IconOnlyNavItem
+              key={to}
+              to={to}
+              icon={icon}
+              label={highlight ? t('update.aboutTooltip', { version: nextVersion }) : t(labelKey)}
+              iconClassName={highlight ? 'text-success animate-pulse' : undefined}
+            />
+          )
+        })}
+        <ModeIndicator />
+      </div>
+      <ThemeQuickToggle />
     </div>
   )
 }

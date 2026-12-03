@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { getLocale } from '@/i18n'
-import { getActiveThemeId } from '@/stores/theme'
+import { getActiveThemeId, subscribeTheme } from '@/stores/theme'
 import { getState as getRecorderState } from '@/services/recorder'
 import { syncUpdateNotification } from '@/services/bridge'
 import { addRuntimeEvent } from '@/services/debugLog'
@@ -25,6 +25,7 @@ export default function UpdateNotificationHost({ enabled }: { enabled: boolean }
       onError: (error) => addRuntimeEvent('warn', 'update-notification', 'notification failed', { error: String(error) }),
     })
     const unsubscribe = onAutoUpdateChange(() => controller.tick())
+    const unsubscribeTheme = subscribeTheme(() => controller.tick())
     const unlisten = listen<UpdateNotificationAction>(UPDATE_NOTIFICATION_ACTION, ({ payload }) => {
       void controller.act(payload)
     })
@@ -34,6 +35,7 @@ export default function UpdateNotificationHost({ enabled }: { enabled: boolean }
     return () => {
       clearInterval(timer)
       unsubscribe()
+      unsubscribeTheme()
       controller.stop()
       void unlisten.then((stop) => stop())
     }

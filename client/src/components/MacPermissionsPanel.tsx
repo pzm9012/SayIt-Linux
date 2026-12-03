@@ -85,7 +85,7 @@ export function MacPermissionsPanel({ compact = false }: { compact?: boolean }) 
               <p className="mt-0.5 text-xs text-muted-foreground">{desc}</p>
             </div>
             {granted ? (
-              <span className="flex shrink-0 items-center gap-1 text-xs text-emerald-600">
+              <span className="flex shrink-0 items-center gap-1 text-xs text-success-strong">
                 <CheckCircle2 className="h-4 w-4" />
                 {t('permissions.granted')}
               </span>
@@ -109,13 +109,13 @@ export function MacPermissionsPanel({ compact = false }: { compact?: boolean }) 
         </p>
       )}
       {status.secureInput && (
-        <p className="flex items-start gap-1.5 text-left text-xs text-amber-600">
+        <p className="flex items-start gap-1.5 text-left text-xs text-warning-strong">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           {t('permissions.secureInput')}
         </p>
       )}
       {status.translocated && (
-        <p className="flex items-start gap-1.5 text-left text-xs text-amber-600">
+        <p className="flex items-start gap-1.5 text-left text-xs text-warning-strong">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           {t('permissions.translocated')}
         </p>

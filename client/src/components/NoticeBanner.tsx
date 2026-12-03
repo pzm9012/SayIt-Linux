@@ -19,18 +19,18 @@ const REFRESH_MS = 3 * 60 * 60 * 1000
 
 const LEVEL_STYLES: Record<NoticeLevel, { wrap: string; accent: string; Icon: typeof Info }> = {
   info: {
-    wrap: 'border-blue-500/40 bg-blue-500/10',
-    accent: 'text-blue-500',
+    wrap: 'border-info/40 bg-info/10',
+    accent: 'text-info-strong',
     Icon: Info,
   },
   warning: {
-    wrap: 'border-amber-500/40 bg-amber-500/10',
-    accent: 'text-amber-500',
+    wrap: 'border-warning/40 bg-warning/10',
+    accent: 'text-warning-strong',
     Icon: AlertTriangle,
   },
   critical: {
-    wrap: 'border-red-500/40 bg-red-500/10',
-    accent: 'text-red-500',
+    wrap: 'border-destructive/40 bg-destructive/10',
+    accent: 'text-destructive-strong',
     Icon: Megaphone,
   },
 }

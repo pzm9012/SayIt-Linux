@@ -118,7 +118,7 @@ export default function FeedbackSection() {
           <div className="min-h-[1.25rem] flex-1 text-xs leading-relaxed">
             {submitted ? (
               <p className="text-muted-foreground">
-                <span className="text-green-600 dark:text-green-400">{t('feedback.sent')}</span>
+                <span className="text-success-strong">{t('feedback.sent')}</span>
                 {t('feedback.sentAfter')}{' '}
                 <button
                   onClick={handleOpenFeedbackPage}
@@ -131,7 +131,7 @@ export default function FeedbackSection() {
               </p>
             ) : (
               message && (
-                <p className={message.ok ? 'text-green-600 dark:text-green-400' : 'text-destructive'}>
+                <p className={message.ok ? 'text-success-strong' : 'text-destructive-strong'}>
                   {message.text}
                 </p>
               )

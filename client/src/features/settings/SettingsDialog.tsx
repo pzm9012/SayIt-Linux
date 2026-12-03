@@ -53,7 +53,7 @@ export default function SettingsDialog() {
       {...backdropDismiss}
     >
       <div
-        className="relative flex h-[85vh] w-[90vw] max-w-6xl overflow-hidden rounded-xl bg-background shadow-2xl"
+        className="relative flex h-[85vh] w-[90vw] max-w-6xl overflow-hidden rounded-xl border border-border bg-background shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 关闭按钮 */}

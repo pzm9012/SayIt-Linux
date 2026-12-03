@@ -103,7 +103,7 @@ export default function About() {
                   </p>
                 )}
                 {error && (
-                  <p className="text-xs text-red-500">{error}</p>
+                  <p className="text-xs text-destructive-strong">{error}</p>
                 )}
                 {/* 待安装时补一句"不装也会装上"：用户在这一页才有机会知道退出兜底那条路 */}
                 {ready && (

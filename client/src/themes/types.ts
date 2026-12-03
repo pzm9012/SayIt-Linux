@@ -100,3 +100,9 @@ export interface ThemeDefinition {
 
 /** 主题 ID 类型 */
 export type ThemeId = 'light' | 'dark' | 'claude'
+
+/** 系统深浅色偏好 */
+export type SystemColorScheme = 'light' | 'dark'
+
+/** 用户保存的主题偏好（'auto' 表示跟随系统） */
+export type ThemePreference = 'auto' | ThemeId

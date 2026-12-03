@@ -13,7 +13,6 @@ import AIServicePage from './features/settings/AIServicePage'
 import AIInstructionsPage from './features/settings/AIInstructionsPage'
 import About from './pages/About'
 import { initRecorder, cleanup } from './services/recorder'
-import { initTheme } from './stores/theme'
 import { initAiEnabled } from './stores/aiEnabled'
 import { initActivePreset } from './stores/activePreset'
 import { getSetting, setSetting } from './services/store'
@@ -34,7 +33,6 @@ export default function App() {
   // 值（如 react-router 的 navigate）放进依赖，effect 会反复卸载重装，导致
   // 「连上→cleanup 断连→重连」的死循环（连上几秒就断、从不发 start）。
   useEffect(() => {
-    void initTheme()
     void initAiEnabled()
     void initActivePreset()
     initRecorder()

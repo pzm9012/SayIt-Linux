@@ -49,8 +49,8 @@ function parseLine(line: string): ParsedLine {
 }
 
 const LEVEL_COLORS: Record<string, string> = {
-  error: 'text-destructive',
-  warn: 'text-warning',
+  error: 'text-destructive-strong',
+  warn: 'text-warning-strong',
   info: 'text-muted-foreground',
 }
 

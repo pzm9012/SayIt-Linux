@@ -253,7 +253,7 @@ export default function DiagnosticsReportPanel({ embedded = false }: Diagnostics
           <div className="space-y-5">
             <div>
               <label className="mb-2 block text-sm font-medium">
-                {t('diagnosticsReport.issueType')}<span className="ml-0.5 text-red-500">*</span>
+                {t('diagnosticsReport.issueType')}<span className="ml-0.5 text-destructive-strong">*</span>
               </label>
               {/* 用 aria-pressed 的切换按钮组，而不是 role="radiogroup" —— 后者的交互
                   契约是「Tab 进入组、方向键切换」，这里没实现方向键，声明了反而会让

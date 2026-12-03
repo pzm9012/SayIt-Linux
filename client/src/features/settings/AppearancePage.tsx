@@ -1,14 +1,14 @@
 // 外观设置页面 — 主题 + 悬浮窗样式 + 预览
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { open as shellOpen } from '@tauri-apps/plugin-shell'
 import { ExternalLink, Info } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Card, CardContent } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/ui/segmented'
-import { themeList } from '@/themes'
-import { switchTheme, getActiveThemeId } from '@/stores/theme'
+import { getTheme, themeList, type ThemePreference } from '@/themes'
+import { getThemeSnapshot, subscribeTheme, switchTheme } from '@/stores/theme'
 import { getSetting, setSetting } from '@/services/store'
 import { refreshOverlaySettings, setStreamingDisplayCache } from '@/services/recorder'
 import { OVERLAY_WIDTH_PRESETS, type OverlayWidthPreset } from '@/services/recorder/types'
@@ -170,7 +170,7 @@ function OverlayPreview({ theme, customWave, showDuration, barCount, streaming }
 
 export default function AppearancePage() {
   const t = useT()
-  const [activeTheme, setActiveTheme] = useState(getActiveThemeId)
+  const themeState = useSyncExternalStore(subscribeTheme, getThemeSnapshot)
   const [overlayWaveTheme, setOverlayWaveTheme] = useState<OverlayWaveTheme>('black-rainbow')
   const [customWave, setCustomWave] = useState<CustomWaveColors>(DEFAULT_CUSTOM_WAVE)
   const customWaveSaveRef = useRef<{ timer: ReturnType<typeof setTimeout>; value: CustomWaveColors } | null>(null)
@@ -225,10 +225,18 @@ export default function AppearancePage() {
     return () => { cancelled = true }
   }, [])
 
-  const handleThemeChange = async (themeId: string) => {
-    await switchTheme(themeId)
-    setActiveTheme(themeId)
+  const handleThemeChange = async (preference: ThemePreference) => {
+    await switchTheme(preference)
   }
+
+  const lightPreview = getTheme('light').previewColors
+  const darkPreview = getTheme('dark').previewColors
+  const autoPreviewSwatches = [
+    lightPreview.bg,
+    lightPreview.accent,
+    darkPreview.primary,
+    darkPreview.bg,
+  ]
 
   const themeCards: Array<{ theme: OverlayWaveTheme; labelKey: TranslationKey; barColors: string[] }> = [
     ...OVERLAY_OPTIONS,
@@ -297,14 +305,37 @@ export default function AppearancePage() {
           <CardContent className="p-6">
             <h2 className="mb-4 text-lg font-semibold">{t('appearance.appTheme')}</h2>
             {/* 按最小宽度自动分列：固定三列时，窗口拉到最窄（800）英文界面的「Light / Dark / Warm」会撑出卡片外 */}
+            {/* 用 aria-pressed 的切换按钮组，而不是 role="radiogroup" —— 后者的交互契约是
+                「Tab 进入组、方向键切换」，这里没实现方向键，声明了反而会让读屏用户按方向键
+                无反应。aria-pressed 的 Tab 逐个遍历是自洽的（同 DiagnosticsReportPanel）。 */}
             <div className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3">
+              <button
+                type="button"
+                aria-pressed={themeState.preference === 'auto'}
+                onClick={() => void handleThemeChange('auto')}
+                className={`flex items-center gap-3 rounded-lg border p-3 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${themeState.preference === 'auto'
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border hover:bg-accent'
+                  }`}
+              >
+                <div className="flex gap-1">
+                  {autoPreviewSwatches.map((color, i) => (
+                    <span
+                      key={i}
+                      className="h-5 w-5 rounded-full border border-border/50"
+                      style={{ backgroundColor: color }}
+                    />
+                  ))}
+                </div>
+                <span className="text-sm font-medium">{t('theme.auto')}</span>
+              </button>
               {themeList.map((theme) => (
                 <button
                   key={theme.id}
                   type="button"
-                  aria-pressed={activeTheme === theme.id}
-                  onClick={() => void handleThemeChange(theme.id)}
-                  className={`flex items-center gap-3 rounded-lg border p-3 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${activeTheme === theme.id
+                  aria-pressed={themeState.preference === theme.id}
+                  onClick={() => void handleThemeChange(theme.id as ThemePreference)}
+                  className={`flex items-center gap-3 rounded-lg border p-3 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${themeState.preference === theme.id
                     ? 'border-primary bg-primary/5'
                     : 'border-border hover:bg-accent'
                     }`}
@@ -322,6 +353,11 @@ export default function AppearancePage() {
                 </button>
               ))}
             </div>
+            {themeState.preference === 'auto' && (
+              <p className="mt-3 text-xs text-muted-foreground">
+                {t('appearance.themeFollowingSystem', { theme: getTheme(themeState.activeThemeId).name })}
+              </p>
+            )}
           </CardContent>
         </Card>
 

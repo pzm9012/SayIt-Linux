@@ -22,6 +22,9 @@ export const DEFAULTS: Record<string, unknown> = {
   // 所以这个键必须带 ui. 前缀，别再起名叫 language。
   'ui.language': 'auto', // 可选: 'auto'（跟随系统）| 'zh-CN' | 'en'
 
+  // ── 应用主题 ──
+  theme: 'auto', // 可选: 'auto'（跟随系统）| 'light' | 'dark' | 'claude'
+
   // ── 工作模式 ──
   workMode: 'server', // 可选: 'server' | 'cloud_api' | 'local'
 

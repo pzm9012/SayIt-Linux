@@ -1,6 +1,6 @@
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use crate::storage::Storage;
 use std::io::Write;
 use std::sync::Mutex;
@@ -246,6 +246,39 @@ pub fn get_client_runtime_info(storage: State<Storage>) -> Result<ClientRuntimeI
 #[tauri::command]
 pub fn get_system_ui_language() -> String {
     crate::locale::system_ui_lang().tag().to_string()
+}
+
+/// 将已保存的主题偏好解析为窗口启动时的原生外观。
+/// `'auto'` / `'system'` / 未设置返回 `None`（跟随系统）。
+pub fn resolve_initial_window_theme(saved: &Value) -> Option<tauri::Theme> {
+    match saved.as_str().map(str::trim) {
+        Some("dark") | Some("teal-dark") => Some(tauri::Theme::Dark),
+        Some("light") | Some("claude") | Some("teal") => Some(tauri::Theme::Light),
+        _ => None,
+    }
+}
+
+/// 将 Tauri 窗口主题枚举转换为前端约定的 `"light"` / `"dark"`。
+pub fn theme_to_str(theme: tauri::Theme) -> &'static str {
+    match theme {
+        tauri::Theme::Dark => "dark",
+        _ => "light",
+    }
+}
+
+/// 查询当前系统深浅色偏好（`"dark"` / `"light"` / `None`）。
+///
+/// Linux 下优先通过 XDG Desktop Portal 读取，Portal 不可用或无偏好时回退主窗口 `theme()`。
+#[tauri::command]
+pub async fn get_system_theme(app: AppHandle) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(scheme) = crate::platform::linux::theme::read_portal_color_scheme().await {
+        return Some(scheme.to_string());
+    }
+
+    app.get_webview_window("main")
+        .and_then(|window| window.theme().ok())
+        .map(|theme| theme_to_str(theme).to_string())
 }
 
 #[tauri::command]
@@ -1431,5 +1464,30 @@ mod macos_installer_tests {
         assert!(verified.success(), "换上去的 .app 签名应完好");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::{resolve_initial_window_theme, theme_to_str};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn resolves_saved_theme_to_native_window_theme() {
+        assert_eq!(resolve_initial_window_theme(&json!("dark")), Some(tauri::Theme::Dark));
+        assert_eq!(resolve_initial_window_theme(&json!("teal-dark")), Some(tauri::Theme::Dark));
+        assert_eq!(resolve_initial_window_theme(&json!("light")), Some(tauri::Theme::Light));
+        assert_eq!(resolve_initial_window_theme(&json!("claude")), Some(tauri::Theme::Light));
+        assert_eq!(resolve_initial_window_theme(&json!("teal")), Some(tauri::Theme::Light));
+        assert_eq!(resolve_initial_window_theme(&json!("auto")), None);
+        assert_eq!(resolve_initial_window_theme(&json!("system")), None);
+        assert_eq!(resolve_initial_window_theme(&Value::Null), None);
+        assert_eq!(resolve_initial_window_theme(&json!("unknown-theme")), None);
+    }
+
+    #[test]
+    fn maps_tauri_theme_to_string() {
+        assert_eq!(theme_to_str(tauri::Theme::Dark), "dark");
+        assert_eq!(theme_to_str(tauri::Theme::Light), "light");
     }
 }

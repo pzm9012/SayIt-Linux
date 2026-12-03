@@ -13,6 +13,7 @@
 //! - [`wayland`]：Wayland 会话的 Portal GlobalShortcuts（组合键注册 / 重绑 / 事件分发）。
 //! - [`evdev`]：物理键盘/鼠标只读监听（Wayland 可选后端，单修饰键 PTT 与物理键态）。
 //! - [`notify`]：启动故障的用户提示（`notify-send` / `zenity` 回退）。
+//! - [`theme`]：XDG Desktop Portal `color-scheme` 读取与变更监听。
 
 pub mod audio;
 pub mod capture;
@@ -22,6 +23,7 @@ pub mod evdev;
 pub mod fcitx5;
 pub mod keymap;
 pub mod notify;
+pub mod theme;
 pub mod wayland;
 pub mod webkit;
 pub mod x11;

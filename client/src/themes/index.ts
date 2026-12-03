@@ -5,15 +5,17 @@
  *   import { applyTheme, getTheme, themeList } from '@/themes'
  *   applyTheme('dark')
  */
-import type { ThemeDefinition, ThemeId } from './types'
+import type { SystemColorScheme, ThemeDefinition, ThemeId, ThemePreference } from './types'
 import light from './light'
 import dark from './dark'
 import claude from './claude'
 import { getCurrentWindow, type Theme } from '@tauri-apps/api/window'
 import { IS_MAC } from '@/lib/platform'
 
+export const THEME_IDS = ['light', 'dark', 'claude'] as const satisfies readonly ThemeId[]
+
 /** 所有已注册主题（新增主题只需在此添加一行） */
-const themes: Record<string, ThemeDefinition> = {
+const themes: Record<ThemeId, ThemeDefinition> = {
   light,
   dark,
   claude,
@@ -22,16 +24,42 @@ const themes: Record<string, ThemeDefinition> = {
 /** 主题列表（用于 UI 渲染） */
 export const themeList: ThemeDefinition[] = Object.values(themes)
 
+export function isThemeId(value: unknown): value is ThemeId {
+  return typeof value === 'string' && (THEME_IDS as readonly string[]).includes(value)
+}
+
+/**
+ * 归一化持久化的主题偏好；兼容历史 `'teal-dark'` / `'teal'` / `'system'`，脏数据回落 `'auto'`。
+ */
+export function normalizeThemePreference(value: unknown): ThemePreference {
+  if (value === 'auto' || value === 'system') return 'auto'
+  if (isThemeId(value)) return value
+  if (value === 'teal-dark') return 'dark'
+  if (value === 'teal') return 'light'
+  return 'auto'
+}
+
+/** 将主题偏好与系统深浅色解析为实际应用的 ThemeId。 */
+export function resolveThemeId(
+  preference: ThemePreference,
+  systemScheme: SystemColorScheme,
+): ThemeId {
+  if (preference === 'auto') {
+    return systemScheme === 'dark' ? 'dark' : 'light'
+  }
+  return preference
+}
+
 /** 获取主题定义，找不到则回退 light */
 export function getTheme(id: string): ThemeDefinition {
-  return themes[id] || themes.light
+  return isThemeId(id) ? themes[id] : themes.light
 }
 
 /** 当前已应用的主题 ID */
-let currentThemeId: string = 'light'
+let currentThemeId: ThemeId = 'light'
 
 /** 获取当前主题 ID */
-export function getCurrentThemeId(): string {
+export function getCurrentThemeId(): ThemeId {
   return currentThemeId
 }
 
@@ -41,44 +69,59 @@ const DEFAULT_FONT_BODY = IS_MAC
   ? '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif'
   : '"Microsoft YaHei", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif'
 
-/**
- * macOS：让系统画的部分和主题的深浅一致（只是渲染，不是新选项）。
- * - color-scheme：网页里的原生控件（系统滚动条、下拉框）按它取深浅色；
- * - 窗口外观：弹出的原生菜单（下拉框的选项、右键菜单）按它取深浅色。
- * 不同步的话，深色主题里滚动条是深色压在深色上、弹出的是浅色菜单。
- */
-function syncMacAppearance(isDark: boolean): void {
-  document.documentElement.style.colorScheme = isDark ? 'dark' : 'light'
-  void setMainWindowAppearance(isDark ? 'dark' : 'light')
+function getWindowLabel(): string | null {
+  try {
+    return getCurrentWindow().label ?? null
+  } catch {
+    // 不在 Tauri 里（浏览器预览或单测）
+    return null
+  }
 }
 
-async function setMainWindowAppearance(theme: Theme): Promise<void> {
+/**
+ * 外观同步只做在主窗口里。更新通知与语音悬浮窗是透明窗口：给它们设 color-scheme 可能让
+ * WebKit 把透明底画成深色底；它们也没有原生菜单，没有 setTheme 权限。
+ */
+function isMainWindow(): boolean {
+  return getWindowLabel() === 'main'
+}
+
+function shouldSyncColorScheme(): boolean {
+  const label = getWindowLabel()
+  if (label !== null) return label === 'main'
+  return !document.documentElement.classList.contains('update-notification-preview')
+}
+
+/** 同步主窗口原生外观；传 `null` 表示跟随系统，解除手动主题锁定。 */
+export async function syncNativeWindowTheme(theme: Theme | null): Promise<void> {
+  if (!isMainWindow()) return
   try {
     await getCurrentWindow().setTheme(theme)
   } catch {
-    // 设置失败只影响原生菜单的深浅色，不影响页面本身
+    // 设置失败只影响原生滚动条/菜单的深浅色，不影响页面本身
   }
 }
 
 /**
- * 外观同步只做在主窗口里。更新通知是透明窗口：给它设 color-scheme 可能让 WebKit 把透明底
- * 画成深色底；它也没有原生菜单，没有 setTheme 权限。
+ * 跨平台同步主窗口的原生外观（滚动条、表单控件、原生菜单与窗口装饰）。
+ * 跟随系统模式下 `setTheme` 必须传 `null`，避免覆盖后阻断系统切换事件。
  */
-function isMainWindow(): boolean {
-  try {
-    return getCurrentWindow().label === 'main'
-  } catch {
-    // 不在 Tauri 里（单测）
-    return false
+function syncMainWindowAppearance(isDark: boolean, followSystem: boolean): void {
+  if (shouldSyncColorScheme()) {
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light'
+  }
+  if (isMainWindow()) {
+    void syncNativeWindowTheme(followSystem ? null : (isDark ? 'dark' : 'light'))
   }
 }
 
 /**
- * 应用主题：将 CSS 变量注入 :root，切换 dark class，设置字体
+ * 应用主题：将 CSS 变量注入 :root，切换 dark class，设置字体并同步主窗口原生外观
  * @returns 实际应用的主题 ID
  */
-export function applyTheme(id: string): string {
-  const theme = getTheme(id)
+export function applyTheme(id: string, options?: { followSystem?: boolean }): ThemeId {
+  const resolvedId: ThemeId = isThemeId(id) ? id : 'light'
+  const theme = themes[resolvedId]
   const root = document.documentElement
 
   // 注入全局变量
@@ -101,12 +144,12 @@ export function applyTheme(id: string): string {
   for (const t of themeList) {
     root.classList.remove(`theme-${t.id}`)
   }
-  root.classList.add(`theme-${theme.id}`)
+  root.classList.add(`theme-${resolvedId}`)
 
-  if (IS_MAC && isMainWindow()) syncMacAppearance(theme.isDark)
+  syncMainWindowAppearance(theme.isDark, Boolean(options?.followSystem))
 
-  currentThemeId = theme.id
-  return theme.id
+  currentThemeId = resolvedId
+  return resolvedId
 }
 
-export type { ThemeDefinition, ThemeId }
+export type { SystemColorScheme, ThemeDefinition, ThemeId, ThemePreference }

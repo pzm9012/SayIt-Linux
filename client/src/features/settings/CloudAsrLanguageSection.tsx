@@ -68,7 +68,7 @@ export default function CloudAsrLanguageSection() {
             </div>
             <p className="mt-1 text-xs text-muted-foreground">{t('cloudAsrLanguage.desc')}</p>
             {unsupported && (
-              <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-500">
+              <p className="mt-1.5 text-xs text-warning-strong">
                 {t('cloudAsrLanguage.unsupported', { name: modeStatus.detail || provider })}
               </p>
             )}

@@ -360,9 +360,9 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
             <h2 className="mb-5 text-center text-xl font-bold">{t('welcome.featuresTitle')}</h2>
             <div className="space-y-3">
               {[
-                { icon: Mic, title: t('welcome.feature.handsFree.title'), desc: t('welcome.feature.handsFree.desc'), color: 'text-blue-500 bg-blue-500/10' },
-                { icon: Sparkles, title: t('welcome.feature.ai.title'), desc: t('welcome.feature.ai.desc'), color: 'text-amber-500 bg-amber-500/10' },
-                { icon: Globe, title: t('welcome.feature.deploy.title'), desc: t('welcome.feature.deploy.desc'), color: 'text-emerald-500 bg-emerald-500/10' },
+                { icon: Mic, title: t('welcome.feature.handsFree.title'), desc: t('welcome.feature.handsFree.desc'), color: 'text-info-strong bg-info/10' },
+                { icon: Sparkles, title: t('welcome.feature.ai.title'), desc: t('welcome.feature.ai.desc'), color: 'text-warning-strong bg-warning/10' },
+                { icon: Globe, title: t('welcome.feature.deploy.title'), desc: t('welcome.feature.deploy.desc'), color: 'text-success-strong bg-success/10' },
               ].map(({ icon: Icon, title, desc, color }) => (
                 <Card key={title}>
                   <CardContent className="flex items-center gap-4 p-4">
@@ -410,7 +410,7 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
                 className={`inline-flex items-center justify-center rounded-xl border-2 px-8 py-4 text-lg font-bold transition-all ${isPressing
                   ? 'border-foreground bg-foreground text-background scale-105 shadow-xl'
                   : keyConfirmed
-                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600'
+                    ? 'border-success bg-success/10 text-success-strong'
                     : 'border-primary/40 bg-primary/5 text-primary animate-pulse'
                   }`}
               >
@@ -480,7 +480,7 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
                     {serverOk === null ? (
                       <span className="text-xs text-muted-foreground">{t('common.checking')}</span>
                     ) : serverOk ? (
-                      <><CheckCircle2 className="h-4 w-4 text-emerald-500" /><span className="text-xs text-emerald-600">{t('welcome.connected')}</span></>
+                      <><CheckCircle2 className="h-4 w-4 text-success-strong" /><span className="text-xs text-success-strong">{t('welcome.connected')}</span></>
                     ) : (
                       <><AlertCircle className="h-4 w-4 text-destructive" /><span className="text-xs text-destructive">{t('welcome.notConnected')}</span></>
                     )}
@@ -522,8 +522,8 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
       case 'done':
         return (
           <div className="flex flex-col items-center text-center">
-            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/10">
-              <CheckCircle2 className="h-8 w-8 text-emerald-500" />
+            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-success/10">
+              <CheckCircle2 className="h-8 w-8 text-success-strong" />
             </div>
             <h2 className="text-xl font-bold">{t('welcome.readyTitle')}</h2>
             <p className="mt-3 text-sm text-muted-foreground">
