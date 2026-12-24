@@ -176,14 +176,13 @@ Windows / macOS 一致。
 
 | 形态 | 命令 | 前置依赖 | fcitx5 桥接插件 |
 |---|---|---|---|
-| **Arch 包** | `scripts/linux/package.sh arch` | rust / nodejs / npm / cmake / pkgconf / **fcitx5**（头文件） | ✅ `/usr/lib/fcitx5` |
+| **Arch 包 + AUR 材料** | `scripts/linux/package.sh arch` | rust / nodejs / npm / cmake / pkgconf / **fcitx5**（头文件）/ makepkg | ✅ `/usr/lib/fcitx5` |
 | **deb** | `scripts/linux/package.sh deb` | `dpkg-deb`（Arch：`sudo pacman -S dpkg`） | ✅ 系统目录 |
 | **rpm** | `scripts/linux/package.sh rpm` | 无（纯 Rust 生成，**不需要 rpmbuild**） | ✅ 系统目录 |
-| **AUR 材料** | `scripts/linux/package.sh pacman` | tauri-cli ≥ 2.13 | ✅ 系统目录 |
 | **AppImage** | `scripts/linux/package.sh appimage` | 无（脚本预置工具链） | ❌ 需手动装插件 |
 
-一键全出：`scripts/linux/package.sh all`（四种 bundle 一次 cargo 构建）。源码编译版：
-`makepkg -f` 或 `scripts/linux/package.sh arch-src`（需要 `makepkg` 与仓库根 `PKGBUILD`）。
+一键全出：`scripts/linux/package.sh all`（四种 bundle 一次 cargo 构建，再封装 Arch 安装包，需要 makepkg）。
+Arch 统一通过 Tauri Pacman bundle 生成二进制包与 AUR 材料，不再维护独立源码包。
 
 **插件必须先构建**：`scripts/linux/package.sh` 会自动跑
 `cmake -S addons/fcitx5-sayit -B addons/fcitx5-sayit/build`；直接 `npm run tauri build`
@@ -191,22 +190,28 @@ Windows / macOS 一致。
 `Failed to copy custom files`。fcitx5 开发包名：Arch `fcitx5`、Debian/Ubuntu
 `libfcitx5core-dev`、Fedora/openSUSE `fcitx5-devel`。
 
-仓库根 `PKGBUILD`（`pkgname=sayit`）声明 `provides/conflicts=('say-it-bin')`，与 AUR 的
-`say-it-bin` 二进制包互斥——两者都装 `/usr/lib/sayit` 与 `/usr/bin/sayit`。
+Linux 的 DEB、RPM 包统一使用 `sayit-dictation`；Arch 安装包及 AUR 材料使用
+`sayit-dictation-bin`，并提供 `sayit-dictation`。
+AppImage 文件名也使用 `sayit-dictation`。桌面显示名仍为 SayIt，启动命令为
+`sayit-dictation`，应用标识 `com.sayit.app`、用户数据目录、Fcitx5 桥接协议不变。
+
+**旧版迁移**：包管理器不会自动将旧 `sayit`、`say-it`、`say-it-bin` 或旧源码包 `sayit-dictation` 认作新包。
+确认已安装的软件确实是本项目后，先卸载旧版程序包（不要删除用户数据），再装新包。
+不声明替换或提供可能属于其他项目的旧包名。自启项仍为 `SayIt.desktop`，
+首次启动新版时会按新可执行文件路径自动修复。曾手动设置启动命令的用户需改用 `sayit-dictation`。
 
 ### 5.1 Arch
 
 ```bash
-makepkg -f
-sudo pacman -U ./sayit-0.2.9-1-x86_64.pkg.tar.zst
+scripts/linux/package.sh arch
+sudo pacman -U ./client/src-tauri/target/release/bundle/pacman/sayit-dictation-bin-0.2.9-1-x86_64.pkg.tar.zst
 ```
 
-- pacman 7.1 的 makepkg **只认 `install=` 指向的脚本文件**（拷为 `.INSTALL`），
-  不接受 PKGBUILD 内联 `post_install`——安装提示在仓库根 `sayit.install`。
-- CachyOS 的 makepkg 注入 `RUSTFLAGS=-C target-cpu=native` + CFLAGS，与本仓库
-  release profile（lto）+ cc 静态库（sqlite / zstd / silero / transcribe）组合会在
-  链接期报成片 `undefined symbol: sqlite3_*` / `zstd_*`。`build()` 已
-  `unset RUSTFLAGS CFLAGS CXXFLAGS LDFLAGS`，**勿移除**。
+- Tauri 生成 `tar.gz`、`PKGBUILD`、`.SRCINFO` 和安装钩子，再由脚本运行
+  `makepkg -f`，全部产物位于 `client/src-tauri/target/release/bundle/pacman/`。
+  AUR 若对外发布，应将生成的归档上传至稳定的发布地址并检查生成的 PKGBUILD 与 .SRCINFO。
+- makepkg 仅封装已编译的二进制，不再从源码编译 Rust；安装钩子位于
+  `client/src-tauri/linux/pacman.install`。
 - Rust release（lto）约 5–15 分钟；transcribe-cpp 的 C++ 树首次编译约 20 分钟，
   之后走缓存。
 - 运行时依赖里 `libpulse` 是硬依赖（`parec` 采集 + `pactl` 端点枚举都由它提供）；
@@ -216,7 +221,7 @@ sudo pacman -U ./sayit-0.2.9-1-x86_64.pkg.tar.zst
 
 ```bash
 scripts/linux/package.sh deb
-sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.9_amd64.deb
+sudo dpkg -i client/src-tauri/target/release/bundle/deb/sayit-dictation_0.2.9_amd64.deb
 ```
 
 - `deb.files` 的语义容易写反：**key = 包内目标路径，value = 磁盘源路径**，源路径相对
@@ -229,7 +234,7 @@ sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.9_amd64.deb
 
 ```bash
 scripts/linux/package.sh rpm
-sudo dnf install ./client/src-tauri/target/release/bundle/rpm/SayIt-0.2.9-1.x86_64.rpm
+sudo dnf install ./client/src-tauri/target/release/bundle/rpm/sayit-dictation-0.2.9-1.x86_64.rpm
 ```
 
 - 不需要 `rpmbuild` / `rpm-tools`。
@@ -242,7 +247,7 @@ sudo dnf install ./client/src-tauri/target/release/bundle/rpm/SayIt-0.2.9-1.x86_
 
 #### 源码构建的坑：必须开 `custom-protocol`
 
-`PKGBUILD` 走的是裸 `cargo build --release`，必须显式带 `--features custom-protocol`。
+如开发者直接使用裸 `cargo build --release`，必须显式带 `--features custom-protocol`。
 Tauri 靠这个 feature 区分 dev/prod（`tauri::is_dev()` 就是 `!cfg!(feature = ...)`）：
 缺了它，`generate_context!` 会按 dev 模式生成上下文，装到用户机器上 webview 会去连
 `http://localhost:1420`，窗口直接显示 `Could not connect to localhost: Connection
@@ -284,15 +289,14 @@ deb / Arch 包。未装插件时应用照常运行，仅 fcitx5 深度集成（W
 - **GStreamer 插件**：tauri 2.13 起 deb/rpm/pacman 都会 ship
   `libgsttauriasset.so`（WebView 里 `asset://` 音视频所需），打包时从 GitHub 下载；
   脚本按固定 SHA-256 预置到 `<cache>/tauri/gstreamer-1.0/x86_64/`。
-- **tauri 生成的 PKGBUILD**（`bundle/pacman/`，AUR 的 `say-it-bin`）不要手写
-  `depends`：tauri 会自动加 `webkit2gtk-4.1 / gtk3 / libayatana-appindicator`，
-  重复列会产生重复项。仓库根的源码 `PKGBUILD` 是手写的，反而必须把这几项和
-  `fcitx5`（仅构建期）列全。
+- **Tauri 生成的 PKGBUILD**（`bundle/pacman/`，AUR 的 `sayit-dictation-bin`）会自动添加
+  `webkit2gtk-4.1 / gtk3 / libayatana-appindicator`。另外在 Linux 打包配置中声明
+  `libpulse` 运行时依赖与 `pipewire-audio` 可选依赖，保证原生录音工具可用。
 
 ### 5.6 安装脚本
 
 `client/src-tauri/linux/postinst.sh`、`postrm.sh`（deb / rpm 共用）与
-`sayit.install`（pacman）只**提示**重启输入法，刻意不执行 `fcitx5 -rd`：
+`client/src-tauri/linux/pacman.install`（pacman）只**提示**重启输入法，刻意不执行 `fcitx5 -rd`：
 maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的错误实例。
 
 ## 六、已知限制
@@ -327,7 +331,7 @@ maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的�
   `…/target/debug/sayit`，说明自启项是被**开发构建**注册的（插件注册的是
   `current_exe()`），那个二进制跑在 dev 模式，webview 会去连 `localhost:1420`。
   现在 dev 构建不再写自启项，release 启动时会按当前 exe 重写一次；也可以手动改回
-  `Exec=/usr/bin/sayit --minimized`。
+  `Exec=/usr/bin/sayit-dictation --minimized`。
 - **采集中途断开**：日志里搜 `native-capture-ended`；同一行会带 `parec`/`pw-record`
   的 stderr 尾部（`Invalid device`、`pa_stream_connect_record failed` 之类），
   前端收到即结束本次录音。
@@ -341,7 +345,7 @@ maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的�
   xdg-desktop-portal 打开设备，KDE 曾因此弹一次授权。采集改到
   `platform/linux/capture.rs` 之后，录音路径不再碰 WebKit 的媒体栈，
   该弹窗**不会再出现**；`webkit.rs` 里的权限处理器只是兜底，仍显式拒绝视频。
-  如果仍看到弹窗，说明装的是旧包（`pacman -Q sayit` 确认版本）。
+  如果仍看到弹窗，说明装的是旧包（`pacman -Q sayit-dictation-bin` 确认版本）。
 - **清理历史授权**：旧版本可能留下记录，可用
   `flatpak permission-show com.sayit.app` 查看、
   `flatpak permission-remove devices camera com.sayit.app` 删除。

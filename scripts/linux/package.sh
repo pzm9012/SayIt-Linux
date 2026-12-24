@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# 一键构建 SayIt 的 Linux 发布产物（deb / AppImage / Arch 包）。
+# 一键构建 SayIt 的 Linux 发布产物（deb / rpm / AppImage / Arch 包）。
 #
 # 用法：
-#   scripts/linux/package.sh            # deb + AppImage（默认，等价 npm run tauri build）
+#   scripts/linux/package.sh            # deb + AppImage（默认）
 #   scripts/linux/package.sh deb        # 只出 deb
 #   scripts/linux/package.sh rpm        # 只出 rpm（纯 Rust 生成，不需要 rpmbuild）
 #   scripts/linux/package.sh appimage   # 只出 AppImage
-#   scripts/linux/package.sh pacman     # 只生成 AUR 材料（tar.gz + PKGBUILD + .SRCINFO）
-#   scripts/linux/package.sh arch       # Arch 包：tauri pacman → makepkg，一次出 .pkg.tar.zst
-#   scripts/linux/package.sh arch-src   # Arch 包：仓库根 PKGBUILD 源码编译（开发者用）
+#   scripts/linux/package.sh arch       # AUR 材料 + .pkg.tar.zst（tauri pacman → makepkg）
 #   scripts/linux/package.sh all        # deb + rpm + AppImage + arch
 #
 # 为什么要这个脚本：AppImage 的打包链有四个上游下载点（AppRun、linuxdeploy、
@@ -216,61 +214,45 @@ build_tauri() {
     ( cd "$CLIENT" && npm run tauri build -- --bundles "$bundles" )
 }
 
-# AUR 发布材料：tauri 生成 tar.gz + PKGBUILD + .SRCINFO（包名 say-it-bin）。
-build_pacman() {
+# AUR 发布材料：tauri 生成 tar.gz + PKGBUILD + .SRCINFO（包名 sayit-dictation-bin）。
+generate_arch_bundle() {
     build_addon
     prepare_gst_plugin
     build_tauri pacman
-    say "AUR 材料：$CLIENT/src-tauri/target/release/bundle/pacman/"
 }
 
 # 用 tauri 已生成的 PKGBUILD + 预编译归档跑 makepkg，得到 .pkg.tar.zst。
 build_arch_from_bundle() {
     local dir="$CLIENT/src-tauri/target/release/bundle/pacman"
     if [ ! -f "$dir/PKGBUILD" ]; then
-        warn "缺少 $dir/PKGBUILD：先跑 pacman 目标（tauri bundle 生成）"
-        return 1
-    fi
-    if ! command -v makepkg >/dev/null 2>&1; then
-        warn "找不到 makepkg（需要 Arch 系的 pacman 包管理器）"
+        warn "缺少 $dir/PKGBUILD：Tauri pacman bundle 生成失败"
         return 1
     fi
     # 受限沙箱（seccomp 拦 chown）下 cp -a 保留所有权会失败；正常桌面环境不需要。
     sed -i 's|cp -a "\$srcdir/data/\." "\$pkgdir/"|cp -a --no-preserve=ownership "$srcdir/data/." "$pkgdir/"|' "$dir/PKGBUILD"
     say "makepkg（$dir）"
     ( cd "$dir" && makepkg -f )
+    say "AUR 材料和 Arch 安装包：$dir/"
 }
 
-# Arch 包：先生成 AUR 材料，再跑 makepkg。
-build_arch() {
-    build_pacman
-    build_arch_from_bundle
-}
-
-# 源码编译版（仓库根 PKGBUILD）：给开发者/本地自用，或改造成 AUR 的 -git 包。
-build_arch_src() {
+# Arch 包统一走 Tauri 生成的二进制归档，再由 makepkg 封装。
+require_makepkg() {
     if ! command -v makepkg >/dev/null 2>&1; then
-        warn "找不到 makepkg（需要 Arch 系的 pacman 包管理器）"
+        warn "找不到 makepkg（arch / all 需要 Arch 系的 pacman 包管理器）"
         return 1
     fi
-    if [ ! -f "$REPO_ROOT/PKGBUILD" ]; then
-        warn "仓库根缺少 PKGBUILD"
-        return 1
-    fi
-    say "构建 Arch 包（仓库根 PKGBUILD，源码编译）"
-    ( cd "$REPO_ROOT" && makepkg -f )
+}
+
+build_arch() {
+    require_makepkg
+    generate_arch_bundle
+    build_arch_from_bundle
 }
 
 for target in "${TARGETS[@]}"; do
     case "$target" in
-        pacman)
-            build_pacman
-            ;;
-        arch|pkg)
+        arch)
             build_arch
-            ;;
-        arch-src)
-            build_arch_src
             ;;
         deb)
             build_addon
@@ -289,16 +271,16 @@ for target in "${TARGETS[@]}"; do
             build_tauri appimage
             ;;
         all)
+            require_makepkg
             build_addon
             prepare_appimage_tools
             prepare_gst_plugin
-            # 四种 bundle 一次 cargo build 出齐：pacman 以前由 build_arch 单独再编一次，
-            # rpm+deb+AppImage+pacman 的 all 要跑两遍完整 release 构建。
+            # 四种 bundle 一次 cargo build 出齐，再复用 pacman 归档封装 Arch 安装包。
             build_tauri appimage,deb,rpm,pacman
             build_arch_from_bundle
             ;;
         *)
-            warn "未知目标：$target（可用：deb rpm pacman appimage arch arch-src all）"
+            warn "未知目标：$target（可用：deb rpm appimage arch all）"
             exit 2
             ;;
     esac
@@ -309,4 +291,4 @@ ls -1 "$CLIENT/src-tauri/target/release/bundle/deb/"*.deb 2>/dev/null || true
 ls -1 "$CLIENT/src-tauri/target/release/bundle/appimage/"*.AppImage 2>/dev/null || true
 ls -1 "$CLIENT/src-tauri/target/release/bundle/rpm/"*.rpm 2>/dev/null || true
 ls -1 "$CLIENT/src-tauri/target/release/bundle/pacman/"*.pkg.tar.zst 2>/dev/null || true
-ls -1 "$REPO_ROOT"/*.pkg.tar.zst 2>/dev/null || true
+ls -1 "$CLIENT/src-tauri/target/release/bundle/pacman/"{PKGBUILD,.SRCINFO,*.tar.gz,*.install} 2>/dev/null || true
