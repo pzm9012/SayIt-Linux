@@ -12,7 +12,6 @@ tauri-build = { version = "2", features = [] }
 # 关着时 webview 会去连 `build.devUrl`（localhost:1420），只嵌 assets 不生效。
 # `tauri build` / `cargo tauri build` 会自动带上；**裸 `cargo build --release`
 # 必须显式开启**，否则打出来的包装到用户机器上就是个「Connection refused」窗口
-# （PKGBUILD 的源码构建正是这条路径）。
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]

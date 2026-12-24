@@ -957,10 +957,16 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
-        ))
+        .plugin({
+            let builder = tauri_plugin_autostart::Builder::new().arg("--minimized");
+            // Linux 打包名已改为 sayit-dictation，保留原自启项名称 SayIt.desktop，
+            // 让上面的路径自愈继续迁移旧版自启命令，不产生重复自启项。
+            #[cfg(target_os = "linux")]
+            let builder = builder.app_name("SayIt");
+            #[cfg(target_os = "macos")]
+            let builder = builder.macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent);
+            builder.build()
+        })
         .invoke_handler(tauri::generate_handler![
             // Store
             commands::storage::store_get,

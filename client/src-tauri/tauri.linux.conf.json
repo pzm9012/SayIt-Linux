@@ -1,4 +1,6 @@
 {
+  "productName": "sayit-dictation",
+  "mainBinaryName": "sayit-dictation",
   "bundle": {
     "targets": [
       "appimage",
@@ -16,7 +18,8 @@
         "postRemoveScript": "linux/postrm.sh",
         "recommends": [
           "fcitx5"
-        ]
+        ],
+        "desktopTemplate": "linux/sayit.desktop"
       },
       "rpm": {
         "recommends": [
@@ -27,17 +30,24 @@
           "/usr/share/fcitx5/addon/sayit.conf": "../../addons/fcitx5-sayit/build/sayit.conf"
         },
         "postInstallScript": "linux/postinst.sh",
-        "postRemoveScript": "linux/postrm.sh"
+        "postRemoveScript": "linux/postrm.sh",
+        "desktopTemplate": "linux/sayit.desktop"
       },
       "pacman": {
         "files": {
           "/usr/lib/fcitx5/libfcitx5sayit.so": "../../addons/fcitx5-sayit/build/libfcitx5sayit.so",
           "/usr/share/fcitx5/addon/sayit.conf": "../../addons/fcitx5-sayit/build/sayit.conf"
         },
-        "install": "../../sayit.install",
+        "install": "linux/pacman.install",
         "optdepends": [
           "fcitx5: Wayland 原生上屏 / 流式预编辑（fcitx5-sayit 桥接插件随包安装）",
-          "xdg-desktop-portal-kde: Wayland 全局快捷键（Portal GlobalShortcuts）"
+          "xdg-desktop-portal-kde: Wayland 全局快捷键（Portal GlobalShortcuts）",
+          "pipewire-audio: 提供 pw-record，parec 不可用时作为采集回退"
+        ],
+        "desktopTemplate": "linux/sayit.desktop",
+        "pkgname": "sayit-dictation-bin",
+        "depends": [
+          "libpulse"
         ]
       }
     },
