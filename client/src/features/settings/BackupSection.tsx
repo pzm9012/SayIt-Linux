@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Check, Download, FolderOpen, Loader2, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import { Tooltip } from '@/components/ui/tooltip'
+import { SettingsRow } from './SettingsLayout'
 import {
   ConfigExportDialog,
   ConfigImportDialog,
@@ -25,6 +25,7 @@ import {
 import { formatBytes } from '@/lib/utils'
 import type { TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
+import { iconButtonClass } from '@/components/ui/icon-button'
 
 type ImportKind = 'config' | 'full'
 
@@ -56,16 +57,16 @@ function SavedPath({
 }) {
   const t = useT()
   return (
-    <div className={`mt-2 flex min-w-0 items-center gap-2 rounded-md px-3 py-2 text-xs ${success ? 'bg-success/10 text-success' : 'bg-muted/50 text-muted-foreground'}`}>
+    <div className={`mt-2 flex min-w-0 items-center gap-2 rounded-md px-3 py-2 text-xs ${success ? 'bg-success/10 text-success' : 'bg-panel text-muted-foreground'}`}>
       {success && <Check className="h-3.5 w-3.5 shrink-0" />}
       <span className="shrink-0">{label}</span>
-      <span className="min-w-0 flex-1 truncate text-foreground/80" title={path}>{path}</span>
+      <span className="min-w-0 flex-1 truncate text-foreground/75" title={path}>{path}</span>
       <Tooltip content={t('backup.openFolder')}>
         <button
           type="button"
           onClick={onOpen}
           aria-label={t('backup.openFolder')}
-          className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className={iconButtonClass('xs')}
         >
           <FolderOpen className="h-3.5 w-3.5" />
         </button>
@@ -87,7 +88,7 @@ function ExportProgress({ progress }: { progress: BackupExportProgress }) {
     : progress.currentFile || t('backup.pleaseWait')
 
   return (
-    <div className="mt-3 rounded-md border border-border bg-muted/30 px-3 py-2.5">
+    <div className="mt-3 rounded-md border border-border bg-panel px-3 py-2.5">
       <div className="flex items-center justify-between gap-3 text-xs">
         <span className="font-medium text-foreground">{t(phaseLabelKeys[progress.phase])}</span>
         <span className="tabular-nums text-muted-foreground">{Math.round(percent)}%</span>
@@ -106,7 +107,7 @@ function ExportProgress({ progress }: { progress: BackupExportProgress }) {
         />
       </div>
       <p className="mt-1.5 truncate text-xs text-muted-foreground" title={detail}>{detail}</p>
-      <p className="mt-1 truncate text-[11px] text-muted-foreground/80" title={progress.filePath}>
+      <p className="mt-1 truncate text-2xs text-muted-foreground" title={progress.filePath}>
         {t('backup.savedTo', { path: progress.filePath })}
       </p>
     </div>
@@ -174,13 +175,15 @@ export default function BackupSection() {
     }
   }
 
-  // 第一步：选文件。配置文件先自动识别并计算变更预览，全部数据沿用覆盖确认。
-  const handleImport = async (kind: ImportKind) => {
-    setBusyAction(kind === 'config' ? 'importConfig' : 'importFull')
+  // 第一步：选文件。按扩展名分：.zip 是全部数据（沿用覆盖确认），其余当配置文件，
+  // 先自动识别并计算变更预览。
+  const handleImport = async () => {
+    setBusyAction('importConfig')
     setActionError('')
     try {
-      const path = await pickImportFile(kind)
+      const path = await pickImportFile()
       if (!path) return
+      const kind: ImportKind = path.toLowerCase().endsWith('.zip') ? 'full' : 'config'
       if (kind === 'config') {
         const preview = await inspectConfigImport(path)
         setImportConfirm({ kind, path, preview })
@@ -215,97 +218,81 @@ export default function BackupSection() {
     }
   }
 
+  const exporting = busyAction === 'exportConfig' || busyAction === 'exportFull'
+  const importing = busyAction === 'importConfig' || busyAction === 'importFull'
+
+  // 原来「配置」「全部数据」各一行、各一对导出 / 导入按钮，四个按钮看着像四件事（用户 2026-12 嫌复杂）。
+  // 现在只有一行：导出时在弹窗里选导出什么；导入按文件类型自己分（.json = 配置，.zip = 全部数据）。
+  // 弹窗不走 portal，和这一行包在同一个元素里，免得被面板的分隔线当成一行。
   return (
-    <Card>
-      <CardContent className="p-6">
-        <h2 className="text-lg font-semibold">{t('backup.title')}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t('backup.desc')}
-        </p>
-
-        <div className="mt-5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-medium">{t('backup.configTitle')}</p>
-              <p className="mt-0.5 text-xs text-muted-foreground">{t('backup.configDesc')}</p>
-            </div>
-            <div className="flex shrink-0 gap-2">
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setConfigExportOpen(true)} disabled={isBusy}>
-                {busyAction === 'exportConfig' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                {busyAction === 'exportConfig' ? t('backup.exporting') : t('backup.export')}
-              </Button>
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={() => void handleImport('config')} disabled={isBusy}>
-                {busyAction === 'importConfig' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                {busyAction === 'importConfig' ? t('backup.importing') : t('backup.import')}
-              </Button>
-            </div>
-          </div>
-          {configPath && (
-            <SavedPath label={t('backup.savedToLabel')} path={configPath} success onOpen={() => revealFile(configPath)} />
-          )}
-        </div>
-
-        <div className="mt-4 border-t border-border pt-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-medium">{t('backup.fullTitle')}</p>
-              <p className="mt-0.5 text-xs text-muted-foreground">{t('backup.fullDesc')}</p>
-            </div>
-            <div className="flex shrink-0 gap-2">
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={() => void handleExportFull()} disabled={isBusy}>
-                {busyAction === 'exportFull' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                {busyAction === 'exportFull' ? t('backup.packing') : t('backup.export')}
-              </Button>
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={() => void handleImport('full')} disabled={isBusy}>
-                {busyAction === 'importFull' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                {busyAction === 'importFull' ? t('backup.importing') : t('backup.import')}
-              </Button>
-            </div>
-          </div>
-
-          {fullExportRunning && fullProgress && <ExportProgress progress={fullProgress} />}
-          {fullProgress?.status === 'completed' && fullPath && (
-            <SavedPath label={t('backup.savedToLabel')} path={fullPath} success onOpen={() => revealFile(fullPath)} />
-          )}
-          {fullProgressError && (
-            <div className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {t('backup.exportFailed', { message: fullProgressError })}
-            </div>
-          )}
-        </div>
-
-        {actionError && (
-          <div className="mt-4 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            {actionError}
+    <div>
+      <SettingsRow
+        title={t('backup.rowTitle')}
+        description={t('backup.rowDesc')}
+        control={(
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="xs" onClick={() => setConfigExportOpen(true)} disabled={isBusy}>
+              {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              {exporting ? t(busyAction === 'exportFull' ? 'backup.packing' : 'backup.exporting') : t('backup.export')}
+            </Button>
+            <Button variant="outline" size="xs" onClick={() => void handleImport()} disabled={isBusy}>
+              {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+              {importing ? t('backup.importing') : t('backup.import')}
+            </Button>
           </div>
         )}
-      </CardContent>
+      >
+        {configPath || (fullExportRunning && fullProgress) || (fullProgress?.status === 'completed' && fullPath) || fullProgressError || actionError ? (
+          <>
+            {configPath && (
+              <SavedPath label={t('backup.savedToLabel')} path={configPath} success onOpen={() => revealFile(configPath)} />
+            )}
+            {fullExportRunning && fullProgress && <ExportProgress progress={fullProgress} />}
+            {fullProgress?.status === 'completed' && fullPath && (
+              <SavedPath label={t('backup.savedToLabel')} path={fullPath} success onOpen={() => revealFile(fullPath)} />
+            )}
+            {fullProgressError && (
+              <div className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {t('backup.exportFailed', { message: fullProgressError })}
+              </div>
+            )}
+            {actionError && (
+              <div className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {actionError}
+              </div>
+            )}
+          </>
+        ) : null}
+      </SettingsRow>
 
-      {configExportOpen && (
-        <ConfigExportDialog
-          onClose={() => setConfigExportOpen(false)}
-          onExport={(selection) => { void handleExportConfig(selection) }}
-        />
-      )}
+      <>
+        {configExportOpen && (
+          <ConfigExportDialog
+            onClose={() => setConfigExportOpen(false)}
+            onExport={(selection) => { void handleExportConfig(selection) }}
+            onExportAll={() => { setConfigExportOpen(false); void handleExportFull() }}
+          />
+        )}
 
-      {importConfirm?.kind === 'config' && (
-        <ConfigImportDialog
-          filePath={importConfirm.path}
-          preview={importConfirm.preview}
-          onClose={() => setImportConfirm(null)}
-          onConfirm={() => { void confirmImport() }}
-        />
-      )}
+        {importConfirm?.kind === 'config' && (
+          <ConfigImportDialog
+            filePath={importConfirm.path}
+            preview={importConfirm.preview}
+            onClose={() => setImportConfirm(null)}
+            onConfirm={() => { void confirmImport() }}
+          />
+        )}
 
-      {importConfirm?.kind === 'full' && (
-        <FullImportConfirmDialog
-          filePath={importConfirm.path}
-          onClose={() => setImportConfirm(null)}
-          onConfirm={() => { void confirmImport() }}
-        />
-      )}
+        {importConfirm?.kind === 'full' && (
+          <FullImportConfirmDialog
+            filePath={importConfirm.path}
+            onClose={() => setImportConfirm(null)}
+            onConfirm={() => { void confirmImport() }}
+          />
+        )}
 
-      {importDone && <ImportDoneDialog />}
-    </Card>
+        {importDone && <ImportDoneDialog />}
+      </>
+    </div>
   )
 }

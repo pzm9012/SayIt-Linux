@@ -34,12 +34,12 @@ pub fn shortcuts_changed(
     hook: State<KeyboardHookManager>,
 ) {
     // Read settings
-    let ptt_val = storage.get("shortcutPTT", None);
-    let ptt_str = ptt_val.as_str().unwrap_or(crate::defaults::SHORTCUT_PTT);
+    // 独立的「按住说话」键已并入免提键：不读存量设置（导入旧配置会把它带回来），见 defaults::SHORTCUT_PTT
+    let ptt_str = crate::defaults::SHORTCUT_PTT;
     let hf_val = storage.get("shortcutHandsFree", None);
     let hf_key = hf_val.as_str().unwrap_or(crate::defaults::SHORTCUT_HANDS_FREE);
-    let ai_toggle_val = storage.get("shortcutToggleAi", None);
-    let ai_toggle_key = ai_toggle_val.as_str().unwrap_or(crate::defaults::SHORTCUT_TOGGLE_AI);
+    // AI 整理快捷键已去掉（见 main.rs 启动时的清理）：不读存量设置，导入旧配置也带不回来
+    let ai_toggle_key = crate::defaults::SHORTCUT_TOGGLE_AI;
 
     // Reconfigure PTT + hands-free + AI cleanup single-key/mouse hook
     hook.reconfigure(&app, ptt_str, hf_key, ai_toggle_key);
@@ -150,8 +150,9 @@ pub async fn reapply_shortcuts(app: AppHandle) -> Result<(), String> {
 }
 
 /// 语音翻译 / 随便问的快捷键：(快捷键, 发给前端的事件)。设了就是开启，留空就是关闭。
-/// 只支持组合键（走 global_shortcut），不进底层键盘钩子。键名与前端 services/voiceActions/settings.ts 一致。
-const VOICE_ACTION_SHORTCUTS: [(&str, &str); 2] = [
+/// 和免提键一样：组合键走 global_shortcut（按一下开始、再按一下结束）；单键和鼠标键由底层钩子处理
+/// （keyboard::voice_keys_from_storage），还能按住说话。键名与前端 services/voiceActions/settings.ts 一致。
+pub(crate) const VOICE_ACTION_SHORTCUTS: [(&str, &str); 2] = [
     ("shortcutTranslate", "toggle-translate"),
     ("shortcutAsk", "toggle-ask"),
 ];
@@ -190,7 +191,8 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
     // 免提组合键
     let hf_val = storage.get("shortcutHandsFree", None);
     let hf_key = hf_val.as_str().unwrap_or(crate::defaults::SHORTCUT_HANDS_FREE).to_string();
-    let hf_is_combo = !hf_key.is_empty() && hf_key.contains('+');
+    // Ctrl + Win 没有主键，系统快捷键注册不了，由底层钩子处理
+    let hf_is_combo = hf_key.contains('+') && !crate::keyboard::is_ctrl_win_setting(&hf_key);
     #[cfg(target_os = "macos")]
     let via_tap = hf_is_combo
         && route_to_event_tap(&mut tap_combos, &hf_key, crate::keyboard::TapComboAction::HandsFree);
@@ -214,8 +216,8 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
     }
 
     // AI 整理开关快捷键。留空即不注册，避免默认占用用户已有组合键。
-    let ai_toggle = storage.get("shortcutToggleAi", None);
-    let ai_toggle_key = ai_toggle.as_str().unwrap_or(crate::defaults::SHORTCUT_TOGGLE_AI).to_string();
+    // 已去掉，恒为空串（见 main.rs）。注册逻辑留着不删：常量改回来就能恢复，删掉要连钩子一起改
+    let ai_toggle_key = crate::defaults::SHORTCUT_TOGGLE_AI.to_string();
     let ai_toggle_is_combo = !ai_toggle_key.is_empty() && ai_toggle_key.contains('+');
     #[cfg(target_os = "macos")]
     let via_tap = ai_toggle_is_combo
@@ -240,7 +242,8 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
     // 语音翻译 / 随便问：设了组合键就是开启，没设就是关闭，没有单独的开关。
     for (shortcut_key, event) in VOICE_ACTION_SHORTCUTS {
         let accel = match storage.get(shortcut_key, None).as_str() {
-            Some(s) if !s.is_empty() && s.contains('+') => s.to_string(),
+            // Ctrl + Win 由底层钩子处理（keyboard::chord_owner）
+            Some(s) if s.contains('+') && !crate::keyboard::is_ctrl_win_setting(s) => s.to_string(),
             _ => continue,
         };
         #[cfg(target_os = "macos")]

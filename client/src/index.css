@@ -11,43 +11,48 @@
   :root {
     /* 基础色 — 与 light.ts 保持一致 */
     --background: 0 0% 100%;
-    --foreground: 240 10% 3.9%;
+    --foreground: 0 0% 8%;
     --card: 0 0% 100%;
-    --card-foreground: 240 10% 3.9%;
-    --primary: 240 5.9% 10%;
+    --card-foreground: 0 0% 8%;
+    --primary: 0 0% 11%;
     --primary-foreground: 0 0% 98%;
-    --secondary: 240 4.8% 95.9%;
-    --secondary-foreground: 240 5.9% 10%;
-    --muted: 240 4.8% 95.9%;
-    --muted-foreground: 240 3.8% 46.1%;
-    --accent: 240 4.8% 95.9%;
-    --accent-foreground: 240 5.9% 10%;
+    --secondary: 0 0% 96%;
+    --secondary-foreground: 0 0% 11%;
+    --muted: 0 0% 96%;
+    --muted-foreground: 0 0% 45%;
+    --accent: 0 0% 96%;
+    --accent-foreground: 0 0% 11%;
     --destructive: 0 84% 60%;
     --destructive-foreground: 0 0% 98%;
     --destructive-strong: 0 74% 46%;
-    --border: 240 5.9% 90%;
-    --input: 240 5.9% 90%;
-    --ring: 240 5.9% 10%;
+    --border: 0 0% 91%;
+    --input: 0 0% 91%;
+    --ring: 0 0% 11%;
     --radius: 0.5rem;
 
     /* 区域色 */
     --sidebar-bg: 0 0% 100%;
-    --sidebar-border: 240 5.9% 90%;
-    --sidebar-item-active-bg: 240 4.8% 95.9%;
-    --sidebar-item-hover-bg: 240 4.8% 97.9%;
-    --sidebar-text: 240 4% 46%;
-    --sidebar-text-active: 240 10% 3.9%;
+    --sidebar-border: 0 0% 91%;
+    --sidebar-item-active-bg: 0 0% 96%;
+    --sidebar-item-hover-bg: 0 0% 97.5%;
+    --sidebar-text: 0 0% 45%;
+    --sidebar-text-active: 0 0% 8%;
     --titlebar-bg: 0 0% 100%;
-    --titlebar-text: 240 4% 46%;
+    --titlebar-text: 0 0% 45%;
     --titlebar-close-hover-bg: 0 84% 60%;
     --titlebar-close-hover-text: 0 0% 100%;
 
     /* 表单控件 */
     --input-bg: 0 0% 100%;
-    --input-border: 240 5.9% 90%;
-    --input-focus-border: 240 5.9% 10%;
-    --input-focus-ring: 240 5.9% 10%;
-    --input-placeholder: 240 4% 65%;
+    --input-border: 0 0% 91%;
+    --input-focus-border: 0 0% 11%;
+    --input-focus-ring: 0 0% 11%;
+    --input-placeholder: 0 0% 64%;
+
+    /* 层级色 — 与 light.ts 保持一致 */
+    --faint-foreground: 0 0% 62%;
+    --divider: 0 0% 94.5%;
+    --panel: 0 0% 98%;
 
     /* 状态色。-strong 是画在页面底色上的文字色（白底 ≥4.5:1），
        不带后缀的是色块本体（圆点 / 进度条 / 10% 淡底）。见 src/themes/types.ts */
@@ -537,6 +542,18 @@
   }
 }
 
+/* 实时字幕框出现：从胶囊上方轻轻浮起来。消失走 Overlay.tsx 里的 opacity 过渡 */
+@keyframes overlay-caption-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.overlay-caption-enter {
+  animation: overlay-caption-enter 180ms ease-out;
+}
+
 /* 流式字幕的文字光标：只改透明度、不缩放不移动，柔和的打字机竖线 */
 @keyframes caret-blink {
 
@@ -730,4 +747,155 @@
   height: 16px;
   border-width: 2px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+/*
+ * 润色模式 / 模板的图标底色和图形色（components/ui/preset-icon.tsx）。
+ * 这是界面里唯一成片的彩色，所以底色压得很淡；深色主题反过来，底色暗、图形亮。
+ */
+.preset-icon {
+  background-color: var(--preset-icon-bg);
+  color: var(--preset-icon-fg);
+}
+
+.preset-icon[data-tone="blue"] {
+  --preset-icon-bg: hsl(212 60% 96.5%);
+  --preset-icon-fg: hsl(212 62% 53%);
+}
+
+.dark .preset-icon[data-tone="blue"] {
+  --preset-icon-bg: hsl(212 24% 19%);
+  --preset-icon-fg: hsl(212 46% 69%);
+}
+
+.preset-icon[data-tone="violet"] {
+  --preset-icon-bg: hsl(256 46% 96.5%);
+  --preset-icon-fg: hsl(256 46% 62%);
+}
+
+.dark .preset-icon[data-tone="violet"] {
+  --preset-icon-bg: hsl(256 17% 19%);
+  --preset-icon-fg: hsl(256 34% 69%);
+}
+
+.preset-icon[data-tone="teal"] {
+  --preset-icon-bg: hsl(176 44% 96.5%);
+  --preset-icon-fg: hsl(176 44% 40%);
+}
+
+.dark .preset-icon[data-tone="teal"] {
+  --preset-icon-bg: hsl(176 17% 19%);
+  --preset-icon-fg: hsl(176 33% 69%);
+}
+
+.preset-icon[data-tone="green"] {
+  --preset-icon-bg: hsl(148 36% 96.5%);
+  --preset-icon-fg: hsl(148 36% 44%);
+}
+
+.dark .preset-icon[data-tone="green"] {
+  --preset-icon-bg: hsl(148 14% 19%);
+  --preset-icon-fg: hsl(148 27% 69%);
+}
+
+.preset-icon[data-tone="amber"] {
+  --preset-icon-bg: hsl(37 60% 96.5%);
+  --preset-icon-fg: hsl(37 62% 48%);
+}
+
+.dark .preset-icon[data-tone="amber"] {
+  --preset-icon-bg: hsl(37 24% 19%);
+  --preset-icon-fg: hsl(37 46% 69%);
+}
+
+.preset-icon[data-tone="orange"] {
+  --preset-icon-bg: hsl(19 60% 96.5%);
+  --preset-icon-fg: hsl(19 60% 57%);
+}
+
+.dark .preset-icon[data-tone="orange"] {
+  --preset-icon-bg: hsl(19 23% 19%);
+  --preset-icon-fg: hsl(19 45% 69%);
+}
+
+.preset-icon[data-tone="pink"] {
+  --preset-icon-bg: hsl(338 48% 96.5%);
+  --preset-icon-fg: hsl(338 48% 60%);
+}
+
+.dark .preset-icon[data-tone="pink"] {
+  --preset-icon-bg: hsl(338 18% 19%);
+  --preset-icon-fg: hsl(338 36% 69%);
+}
+
+.preset-icon[data-tone="slate"] {
+  --preset-icon-bg: hsl(215 15% 96.5%);
+  --preset-icon-fg: hsl(215 15% 47%);
+}
+
+.dark .preset-icon[data-tone="slate"] {
+  --preset-icon-bg: hsl(215 6% 19%);
+  --preset-icon-fg: hsl(215 11% 69%);
+}
+
+/* 「新功能」卡片里的演示（features/whatsNew） */
+@keyframes whats-new-pan {
+  0%,
+  18% {
+    transform: translateY(0);
+  }
+
+  82%,
+  100% {
+    transform: translateY(-58%);
+  }
+}
+
+.whats-new-swap {
+  animation: fade-in 260ms ease-out both;
+}
+
+.whats-new-pan {
+  animation: whats-new-pan 9s ease-in-out infinite alternate;
+}
+
+@keyframes whats-new-pan-long {
+  0%,
+  6% {
+    transform: translateY(0);
+  }
+
+  94%,
+  100% {
+    transform: translateY(calc(-100% + 256px));
+  }
+}
+
+.whats-new-pan-long {
+  animation: whats-new-pan-long 18s ease-in-out infinite alternate;
+}
+
+@keyframes whats-new-tap {
+  from {
+    opacity: 1;
+    transform: scale(0.3);
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+
+.whats-new-tap {
+  animation: whats-new-tap 450ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .whats-new-swap,
+  .whats-new-tap,
+  .whats-new-pan-long,
+  .whats-new-pan {
+    animation: none;
+  }
 }

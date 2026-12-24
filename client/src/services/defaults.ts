@@ -34,8 +34,8 @@ export const DEFAULTS: Record<string, unknown> = {
   // ⚠️ 改这里要同步 Rust：src-tauri/src/defaults.rs 和 storage/mod.rs 的种子。
   // defaults.rs 里有读本文件的对账测试，漏改 cargo test 会红。
   // 对账测试按「key: '值',」逐行解析，这几行保持单行字面量。
-  // 默认空串（= 不监听），用户在设置里设了才开启。0.2.6 下线时已把所有人的存量值清空，
-  // 加回来后再默认占用右 Ctrl，等于升级后多出一个用户没设过的全局热键。
+  // 0.2.8 起独立的「按住说话」键并入免提键（按住免提键说话、松开即停，固定开着）：恒为空串（= 不监听），
+  // Rust 不再读存量值、启动时把它清空。别再给它默认键 —— 界面上已经没有地方改它了。
   shortcutPTT: '',
   shortcutHandsFree: 'AltRight', // 免提模式。默认右 Alt 单键。也支持组合键格式如 'Control+Shift+S'
   // AI 整理总开关。留空 = 不注册，避免升级时意外占用用户已有的全局组合键。
@@ -176,6 +176,8 @@ export const DEFAULTS: Record<string, unknown> = {
   autoCheckUpdate: true, // 是否检查更新。可选: true | false
   // 已下载待安装的更新包 { version, filePath, sha512 }。Rust 侧退出时会读它做兜底安装。
   pendingUpdate: null,
+  // 看过的最后一张「新功能」卡片的版本号，见 features/whatsNew/whatsNew.ts
+  whatsNewSeenVersion: '',
   historyEnabled: true, // 保存历史记录（文本+录音）。关闭后不再保存新记录，适合共享电脑。可选: true | false
   audioRetentionEnabled: true, // 保留录音文件。可选: true | false
   audioRetentionDays: -1, // 录音保留天数。可选: 7 | 30 | 90 | -1（永久）

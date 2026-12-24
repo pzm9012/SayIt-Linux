@@ -1,6 +1,8 @@
 import type { ActiveAppContext } from '@/types/appContext'
 import { BUILTIN_PRESETS } from '@/services/store'
 import type { AppPromptRule, PromptResolution, PromptRoutingInput } from './types'
+import { getLocale } from '@/i18n'
+import { presetTemplateById, toPromptPreset } from './presetTemplates'
 import { buildDynamicIdentityPrompt, summarizeDomainScenes } from './userStats'
 
 function normalizeText(value?: string) {
@@ -14,6 +16,19 @@ function normalizeProcessName(context: ActiveAppContext | null) {
   const exePath = String(context?.exePath || '')
   const segments = exePath.split(/[\\/]/)
   return normalizeText(segments[segments.length - 1])
+}
+
+/**
+ * 把用户在「进程名」输入框里填的文本拆成列表。只按逗号（含全角）和换行分隔。
+ *
+ * 不能按空格拆（issue #113）：Windows 的 exe 名可以带空格（`DSH Next.exe`），
+ * 拆开后变成 `DSH` 和 `Next.exe` 两项，这条规则就永远匹配不上。
+ */
+export function parseProcessNameList(text: string): string[] {
+  return text
+    .split(/[,\uFF0C\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
 }
 
 function includesAny(value: string, patterns?: string[]) {
@@ -66,8 +81,11 @@ function pickPreset(presetId: string | undefined, presets: PromptRoutingInput['p
     || BUILTIN_PRESETS[0]
 
   if (!presetId) return fallback
+  // 内置规则可以直接指向模板：用户自己那份（添加过、可能改过）优先，没有就用模板原文
+  const template = presetTemplateById(presetId)
   return presets.find((preset) => preset.id === presetId)
     || BUILTIN_PRESETS.find((preset) => preset.id === presetId)
+    || (template && toPromptPreset(template, getLocale()))
     || fallback
 }
 

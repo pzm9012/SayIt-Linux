@@ -1216,13 +1216,35 @@ pub fn set_dock_icon_visible(app: &AppHandle, visible: bool) {
 pub fn show_main_window(window: &tauri::WebviewWindow) {
     set_dock_icon_visible(window.app_handle(), true);
     set_main_window_memory_low(window, false);
+    set_main_window_parked(window.as_ref().window(), false);
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
 }
 
+/// macOS：主窗「停」在屏幕上但看不见（见 appkit::set_window_parked），代替真正隐藏，
+/// 让主窗里的 getUserMedia 在后台也能立刻拿到麦克风（issue #106）。其他平台什么都不做。
+/// 排到主线程执行；在主线程上调用时 Tauri 会直接执行，和随后的 show 保持先后顺序。
+pub fn set_main_window_parked(window: tauri::Window, parked: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let target = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns_window) = target.ns_window() {
+                unsafe { crate::platform::macos::appkit::set_window_parked(ns_window, parked) };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, parked);
+}
+
 /// 主窗藏到托盘的统一入口。
+/// macOS 上不 orderOut，而是停在屏幕上（理由见 set_main_window_parked）。
 pub fn hide_main_window(window: &tauri::Window) {
+    #[cfg(target_os = "macos")]
+    set_main_window_parked(window.clone(), true);
+    #[cfg(not(target_os = "macos"))]
     let _ = window.hide();
     set_dock_icon_visible(window.app_handle(), false);
     if let Some(webview_window) = window.app_handle().get_webview_window(window.label()) {
@@ -1600,11 +1622,11 @@ mod tests {
     #[test]
     fn every_layout_fits_its_content_under_os_text_scale() {
         // 各布局在 webview 里需要的 CSS 高度（pb-4 + 内容），内容高取实测值。
-        // 兜底卡片 149、输入源条 30 + gap 8、流式气泡 110 + gap 8 都来自现场日志/CSS。
+        // 兜底卡片 206（提示一行 + 正文 max-h-24 撑满；以前写的 149 是短文字时量的）、输入源条 30 + gap 8、流式气泡 110 + gap 8 都来自现场日志/CSS。
         let cases = [
             ("base", OverlayLayout::Base, required_css_height()),
             ("mic_hint", OverlayLayout::BaseWithMicHint, required_css_height() + 8.0 + 30.0),
-            ("fallback", OverlayLayout::Fallback, OVERLAY_ROOT_PADDING_BOTTOM + 149.0),
+            ("fallback", OverlayLayout::Fallback, OVERLAY_ROOT_PADDING_BOTTOM + 206.0),
             // 失败卡：py-4(32) + 标题 20 + 原因**最多三行** 60 + 恢复提示 20
             //        + 两处间距 12 + 边框 2 ≈ 146
             //

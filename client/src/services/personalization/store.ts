@@ -1,5 +1,5 @@
 import { getSetting, setSetting } from '@/services/store'
-import { BUILTIN_APP_RULES, createDefaultUserStats } from './defaults'
+import { applyRecommendedRules, BUILTIN_APP_RULES, createDefaultUserStats, upgradeBuiltinRule } from './defaults'
 import type {
   AppPromptMatcher,
   AppPromptRule,
@@ -107,7 +107,7 @@ export async function getAppPromptRules(): Promise<AppPromptRule[]> {
       const normalized = normalizeAppPromptRule(item, skeleton)
       if (!normalized || seen.has(normalized.id)) continue
       seen.add(normalized.id)
-      ordered.push(skeleton ? normalized : { ...normalized, builtin: false })
+      ordered.push(skeleton ? upgradeBuiltinRule(normalized, skeleton) : { ...normalized, builtin: false })
     }
   }
 
@@ -123,6 +123,28 @@ export async function getAppPromptRules(): Promise<AppPromptRule[]> {
 
 export async function saveAppPromptRules(rules: AppPromptRule[]): Promise<void> {
   await setSetting(APP_PROMPT_RULES_KEY, rules)
+}
+
+/** 「应用规则」总开关。关掉后所有软件都用当前选中的模式，各软件归在哪个模式照旧留着。 */
+export const APP_RULES_ENABLED_KEY = 'appPromptRulesEnabled'
+
+/** 录音时真正要用的规则：总开关关着就是空的。界面上列规则用 getAppPromptRules。 */
+export async function getActiveAppPromptRules(): Promise<AppPromptRule[]> {
+  return await getSetting(APP_RULES_ENABLED_KEY, true) ? getAppPromptRules() : []
+}
+
+const DEFAULTS_APPLIED_KEY = 'appPromptRules.defaultsVersion'
+const DEFAULTS_VERSION = 1
+
+/**
+ * 预置好的软件默认就打开，新老用户都一样（用户 2026-12-23 定：我们自己激活，用户不用配）。
+ * 每台机器只做一次：之后用户移走的软件不会又冒出来。启动时调。
+ */
+export async function applyDefaultAppRules(): Promise<boolean> {
+  if (Number(await getSetting(DEFAULTS_APPLIED_KEY, 0)) >= DEFAULTS_VERSION) return false
+  await saveAppPromptRules(applyRecommendedRules(await getAppPromptRules()))
+  await setSetting(DEFAULTS_APPLIED_KEY, DEFAULTS_VERSION)
+  return true
 }
 
 export async function getUserStats(): Promise<UserStats> {

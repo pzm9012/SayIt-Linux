@@ -1,7 +1,23 @@
-import { forwardRef, useState, useRef, useEffect } from 'react'
+import { Fragment, forwardRef, useState, useRef, useEffect, useLayoutEffect } from 'react'
 import { ChevronDown, Check } from 'lucide-react'
 import { useT } from '@/i18n/useT'
 import { cn } from '@/lib/utils'
+import { Tooltip } from './tooltip'
+
+/**
+ * 有 title 的地方套一层应用自己的深色提示。原来用的是原生 title 属性，悬停出来的是系统默认的
+ * 黄底/白底小框，和应用里别的提示长得不一样（用户 2026-12-21 指出）。
+ */
+function withTip(title: string | undefined, node: React.ReactElement) {
+  return title ? <Tooltip content={title} className="w-full">{node}</Tooltip> : node
+}
+
+/** 列表最高多少（原来的 max-h-60）。 */
+const MENU_MAX_HEIGHT = 240
+/** 两边都很挤时也至少这么高，否则只露出两三行。 */
+const MENU_MIN_HEIGHT = 120
+/** 列表离窗口边缘至少留这么多。 */
+const MENU_EDGE_GAP = 12
 
 export interface SelectOption {
   value: string
@@ -14,6 +30,11 @@ export interface SelectOption {
   title?: string
   /** 列表里跟在 label 后面的灰色次要信息（如供应商名），与 label 同一行。触发器上不显示。 */
   hint?: string
+  /**
+   * 分组名。相邻的同组选项上面出一行小标题（云端模型按厂商分组）。
+   * 选项要按组排好再传进来，这里不重排。
+   */
+  group?: string
 }
 
 export interface SelectProps {
@@ -27,7 +48,7 @@ export interface SelectProps {
   /** 关联可见标题的 id。触发器是个 <button>，屏幕阅读器只会念它内部的当前值，
    *  旁边那行 <label> 文本不会自动关联（没有 htmlFor 可指）。与 Segmented 同款。 */
   labelledBy?: string
-  /** sm：设置行右侧那种紧凑下拉（h-8、12px 字、选项行更矮）。 */
+  /** 已无区别：下拉框只有一档（32px 高、14px 字）。保留这个属性只为不改旧调用处。 */
   size?: 'default' | 'sm'
   /**
    * 弹出列表的宽度。stretch（默认）= 与触发器同宽；end = 右对齐、按内容撑开，
@@ -38,8 +59,7 @@ export interface SelectProps {
 }
 
 const Select = forwardRef<HTMLDivElement, SelectProps>(
-  ({ value, onChange, options, children, className, placeholder, disabled = false, labelledBy, size = 'default', menuAlign = 'stretch' }, ref) => {
-    const sm = size === 'sm'
+  ({ value, onChange, options, children, className, placeholder, disabled = false, labelledBy, menuAlign = 'stretch' }, ref) => {
     const t = useT()
     const [isOpen, setIsOpen] = useState(false)
     const containerRef = useRef<HTMLDivElement>(null)
@@ -69,9 +89,36 @@ const Select = forwardRef<HTMLDivElement, SelectProps>(
       }
 
       if (isOpen) {
+        // Esc 只收起列表。挂在 window 的捕获阶段：要抢在弹窗（Modal 挂在 document 上）前面，
+        // 不然在弹窗里展开下拉再按 Esc，关掉的是整个弹窗。
+        const handleEscape = (event: KeyboardEvent) => {
+          if (event.key !== 'Escape') return
+          event.preventDefault()
+          event.stopPropagation()
+          setIsOpen(false)
+        }
         document.addEventListener('mousedown', handleClickOutside)
-        return () => document.removeEventListener('mousedown', handleClickOutside)
+        window.addEventListener('keydown', handleEscape, true)
+        return () => {
+          document.removeEventListener('mousedown', handleClickOutside)
+          window.removeEventListener('keydown', handleEscape, true)
+        }
       }
+    }, [isOpen])
+
+    // 下面放不下就往上弹。语音引擎页的「识别语言」在页面最底下，列表往下展开会被窗口底边截掉一半，
+    // 用户 2026-12-21 指出看不清。打开时量一次：列表本来多高、触发器上下各剩多少，取放得下的那边；
+    // 两边都放不下就取大的那边，并把列表高度压到那么高（里面本来就能滚动）。
+    const listRef = useRef<HTMLDivElement>(null)
+    const [placement, setPlacement] = useState<{ up: boolean; maxHeight: number }>({ up: false, maxHeight: MENU_MAX_HEIGHT })
+    useLayoutEffect(() => {
+      if (!isOpen || !containerRef.current || !listRef.current) return
+      const rect = containerRef.current.getBoundingClientRect()
+      const below = window.innerHeight - rect.bottom - MENU_EDGE_GAP
+      const above = rect.top - MENU_EDGE_GAP
+      const needed = Math.min(MENU_MAX_HEIGHT, listRef.current.scrollHeight + 2)
+      const up = below < needed && above > below
+      setPlacement({ up, maxHeight: Math.max(MENU_MIN_HEIGHT, Math.min(MENU_MAX_HEIGHT, up ? above : below)) })
     }, [isOpen])
 
     const handleSelect = (optionValue: string) => {
@@ -81,7 +128,7 @@ const Select = forwardRef<HTMLDivElement, SelectProps>(
 
     return (
       <div ref={containerRef} className={cn('relative', className)}>
-        <button
+        {withTip(selectedOption?.title, <button
           ref={ref as any}
           type="button"
           onClick={() => !disabled && setIsOpen(!isOpen)}
@@ -90,58 +137,60 @@ const Select = forwardRef<HTMLDivElement, SelectProps>(
           aria-haspopup="listbox"
           aria-expanded={isOpen}
           className={cn(
-            'flex w-full items-center justify-between rounded-md border border-input-border bg-input-bg text-foreground transition-colors',
-            sm ? 'h-8 px-2.5 text-xs' : 'h-9 px-3 text-sm',
-            'hover:border-muted-foreground/40 focus:border-input-focus-border focus:outline-none focus:ring-2 focus:ring-input-focus-ring/20',
+            'flex w-full items-center justify-between rounded-lg border border-input-border bg-input-bg text-foreground transition-colors',
+            'h-8 px-3 text-sm',
+            'hover:border-foreground/20 focus:border-input-focus-border focus:outline-none focus:ring-2 focus:ring-input-focus-ring/20',
             'disabled:cursor-not-allowed disabled:opacity-50',
             isOpen && 'border-input-focus-border ring-2 ring-input-focus-ring/20',
           )}
         >
-          <span
-            className={cn('min-w-0 truncate', !selectedOption && 'text-input-placeholder')}
-            title={selectedOption?.title}
-          >
+          <span className={cn('min-w-0 truncate', !selectedOption && 'text-input-placeholder')}>
             {/* hint 只在列表里显示：触发器通常很窄，带上它只会把次要信息截成半截 */}
             {selectedOption?.label || placeholder || t('ui.selectPlaceholder')}
           </span>
           <ChevronDown
             className={cn(
               'shrink-0 text-muted-foreground transition-transform',
-              sm ? 'ml-1.5 h-3.5 w-3.5' : 'ml-2 h-4 w-4',
+              'ml-1.5 h-3.5 w-3.5',
               isOpen && 'rotate-180',
             )}
           />
-        </button>
+        </button>)}
 
         {isOpen && (
           <div
             className={cn(
-              'absolute z-50 mt-1 rounded-md border border-border bg-card shadow-lg',
+              'absolute z-50 rounded-lg border border-border bg-card shadow-lg',
+              placement.up ? 'bottom-full mb-1' : 'mt-1',
               menuAlign === 'end' ? 'right-0 w-max min-w-full max-w-xs' : 'w-full',
             )}
           >
-            <div className={cn('custom-scrollbar max-h-60 overflow-y-auto', sm ? 'p-1' : 'py-1')}>
-              {parsedOptions.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => handleSelect(option.value)}
-                  className={cn(
-                    'flex w-full items-center justify-between text-left transition-colors',
-                    sm ? 'rounded px-2 py-1.5 text-xs' : 'px-3 py-2 text-sm',
-                    option.value === value
-                      ? 'bg-primary/5 text-primary font-medium'
-                      : 'text-foreground hover:bg-accent',
+            <div ref={listRef} className="custom-scrollbar overflow-y-auto p-1" style={{ maxHeight: placement.maxHeight }}>
+              {parsedOptions.map((option, index) => (
+                <Fragment key={option.value}>
+                  {option.group && option.group !== parsedOptions[index - 1]?.group && (
+                    <div className={cn('px-2 pb-1 text-2xs text-muted-foreground', index === 0 ? 'pt-1' : 'pt-2.5')}>{option.group}</div>
                   )}
-                >
-                  <span className="min-w-0 truncate" title={option.title}>
-                    {option.label}
-                    {option.hint && (
-                      <span className={cn('ml-1.5 font-normal text-muted-foreground', sm && 'text-[11px]')}>{option.hint}</span>
+                  {withTip(option.title, <button
+                    type="button"
+                    onClick={() => handleSelect(option.value)}
+                    className={cn(
+                      'flex w-full items-center justify-between text-left transition-colors',
+                      'rounded-md px-2 py-1.5 text-sm',
+                      option.value === value
+                        ? 'bg-primary/5 text-primary font-medium'
+                        : 'text-foreground hover:bg-accent',
                     )}
-                  </span>
-                  {option.value === value && <Check className={cn('shrink-0', sm ? 'ml-2 h-3.5 w-3.5' : 'ml-2 h-4 w-4')} />}
-                </button>
+                  >
+                    <span className="min-w-0 truncate">
+                      {option.label}
+                      {option.hint && (
+                        <span className={'ml-1.5 text-2xs font-normal text-muted-foreground'}>{option.hint}</span>
+                      )}
+                    </span>
+                    {option.value === value && <Check className={'ml-2 h-3.5 w-3.5 shrink-0'} />}
+                  </button>)}
+                </Fragment>
               ))}
             </div>
           </div>

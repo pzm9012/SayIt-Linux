@@ -18,7 +18,9 @@ import { invoke } from '@tauri-apps/api/core'
 import { Download, Search, Check, FolderOpen } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
-import { useSlidingIndicator } from '@/components/ui/useSlidingIndicator'
+import { Segmented } from '@/components/ui/segmented'
+import { PageHeader } from '@/components/ui/page-header'
+import { IconButton } from '@/components/ui/icon-button'
 import HistoryRecordList from '@/components/history/HistoryRecordList'
 import { exportHistory } from '@/services/exports'
 import {
@@ -31,9 +33,12 @@ import {
   getSetting,
   type HistoryRecord,
 } from '@/services/store'
+import { t as translate } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import { applyTextTransforms, restoreHotwordSpacing } from '@/services/textPostProcess'
 import { buildHotwordInjectionPart } from '@/services/personalization/promptRouter'
+import { inputClass } from '@/components/ui/input'
+import { iconButtonClass } from '@/components/ui/icon-button'
 import {
   BUILTIN_SET_WORDS_KEY,
   BUILTIN_SET_ACTIVE_KEY,
@@ -116,7 +121,7 @@ async function reprocessViaServer(
   const serverResult = await new Promise<ReprocessResult>((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       try { socket.close() } catch { /* ignore */ }
-      reject(new Error('Retranscription timed out'))
+      reject(new Error(translate('record.reprocessTimeout')))
     }, 30_000) // ASR 最多 30 秒
 
     const socket = new WebSocket(wsUrl)
@@ -198,7 +203,7 @@ async function reprocessViaServer(
       if (!resolved) {
         resolved = true
         clearTimeout(timeout)
-        reject(new Error('WebSocket connection error'))
+        reject(new Error(translate('record.reprocessNoConnection')))
       }
     }
 
@@ -206,7 +211,7 @@ async function reprocessViaServer(
       if (!resolved) {
         resolved = true
         clearTimeout(timeout)
-        reject(new Error(`WebSocket closed unexpectedly, code=${ev.code}`))
+        reject(new Error(translate('record.reprocessClosed', { code: ev.code })))
       }
     }
   })
@@ -431,8 +436,6 @@ export default function History() {
   const [keyword, setKeyword] = useState('')
   const [debouncedKeyword, setDebouncedKeyword] = useState('')
   const [favoriteOnly, setFavoriteOnly] = useState(false)
-  const filterGroupRef = useRef<HTMLDivElement>(null)
-  const filterIndicatorRef = useSlidingIndicator(filterGroupRef, favoriteOnly, { activeSelector: '[aria-pressed="true"]' })
   const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE)
   const [totalCount, setTotalCount] = useState(0)
   const [exportResult, setExportResult] = useState<{ filePath: string | null; canceled: boolean } | null>(null)
@@ -508,7 +511,7 @@ export default function History() {
   }
 
   const handleExport = async () => {
-    const result = await exportHistory({ keyword: debouncedKeyword })
+    const result = await exportHistory({ keyword: debouncedKeyword, favoriteOnly })
     setExportResult(result)
     if (!result.canceled) setTimeout(() => setExportResult(null), 8000)
   }
@@ -615,56 +618,38 @@ export default function History() {
 
   return (
     <div className="mx-auto max-w-4xl">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-4">
-          <h1 className="text-2xl font-bold">{t('history.title')}</h1>
-          {/* 选中底色是滑块（useSlidingIndicator），按钮自己不画；aria-pressed 同时给读屏和滑块定位用。 */}
-          <div ref={filterGroupRef} className="relative flex gap-1 rounded-lg border border-border p-0.5">
-            <span ref={filterIndicatorRef} aria-hidden className="sliding-indicator rounded-md bg-accent" />
-            <button
-              type="button"
-              aria-pressed={!favoriteOnly}
-              onClick={() => setFavoriteOnly(false)}
-              className={cn(
-                'relative rounded-md px-3 py-1 text-xs transition-colors',
-                !favoriteOnly ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
-              )}
-            >{t('history.filterAll')}</button>
-            <button
-              type="button"
-              aria-pressed={favoriteOnly}
-              onClick={() => setFavoriteOnly(true)}
-              className={cn(
-                'relative rounded-md px-3 py-1 text-xs transition-colors',
-                favoriteOnly ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
-              )}
-            >{t('history.filterFavorites')}</button>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <div className="relative">
-            <Search className="absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder={t('history.searchPlaceholder')}
-              className="w-64 rounded-md border border-input-border bg-input-bg py-1.5 pl-8 pr-3 text-sm"
-            />
-          </div>
-          <Tooltip content={t('history.export')}>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-              onClick={() => void handleExport()}
-              aria-label={t('history.export')}
-              title={t('history.export')}
-            >
-              <Download className="h-4 w-4" />
-            </Button>
-          </Tooltip>
-        </div>
-      </div>
+      <PageHeader
+        title={t('history.title')}
+        beside={
+          <Segmented
+            variant="track"
+            size="sm"
+            label={t('history.title')}
+            value={favoriteOnly ? 'favorites' : 'all'}
+            options={[
+              { value: 'all', label: t('history.filterAll') },
+              { value: 'favorites', label: t('history.filterFavorites') },
+            ]}
+            onChange={(value) => setFavoriteOnly(value === 'favorites')}
+          />
+        }
+        actions={
+          <>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                placeholder={t('history.searchPlaceholder')}
+                className={inputClass('w-56 pl-8 pr-3')}
+              />
+            </div>
+            <IconButton label={t('history.export')} size="md" onClick={() => void handleExport()}>
+              <Download />
+            </IconButton>
+          </>
+        }
+      />
 
       {exportResult && !exportResult.canceled && exportResult.filePath && (
         <div className="mb-3 flex items-center gap-2 text-xs text-success">
@@ -672,7 +657,7 @@ export default function History() {
           <span className="min-w-0 truncate">{t('history.savedTo', { path: exportResult.filePath })}</span>
           <button
             onClick={() => void invoke('reveal_file_in_folder', { filePath: exportResult.filePath })}
-            className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className={iconButtonClass('xs')}
           >
             <FolderOpen className="h-3.5 w-3.5" />
           </button>
@@ -695,7 +680,7 @@ export default function History() {
 
       {totalCount > records.length && (
         <div className="mt-4 flex justify-center">
-          <Button variant="outline" size="sm" onClick={() => setVisibleCount((count) => count + HISTORY_PAGE_SIZE)}>
+          <Button variant="outline" onClick={() => setVisibleCount((count) => count + HISTORY_PAGE_SIZE)}>
             {t('history.loadMore')}
           </Button>
         </div>

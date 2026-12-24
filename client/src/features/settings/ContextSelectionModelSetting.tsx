@@ -6,6 +6,7 @@ import { getSetting, setSetting } from '@/services/store'
 import { CONTEXT_SELECTION_AI_PROFILE_KEY } from '@/services/transcription/selectionAi'
 import { loadAiProfiles } from './aiProfileStore'
 import { isProfileComplete, profileSubtitle, profileTitle, type AiProfile } from './aiProviderCatalog'
+import { useAiFollowsServer } from './useAiFollowsServer'
 
 export default function ContextSelectionModelSetting() {
   const t = useT()
@@ -16,6 +17,7 @@ export default function ContextSelectionModelSetting() {
   const [error, setError] = useState<'load' | 'save' | null>(null)
   const revision = useRef(0)
   const savingRef = useRef(false)
+  const followsServer = useAiFollowsServer()
 
   useEffect(() => {
     let disposed = false
@@ -72,8 +74,9 @@ export default function ContextSelectionModelSetting() {
   // 这个组件的列表与触发器同宽，长名字截断，悬停看全称。
   // 它不支持禁用单项，所以没填齐的服务干脆不列；只有已经选中的那条例外，
   // 否则触发器上什么都不显示，用户看不出自己选过什么（下面另有警告说明原因）。
+  // 默认项跟 AI 整理走：服务器在整理时就写明是服务器，和语音翻译的下拉框同一个说法
   const options: SelectOption[] = [
-    { value: '', label: t('settings.contextAware.sameModel') },
+    { value: '', label: t(followsServer ? 'voiceActions.model.followServer' : 'settings.contextAware.sameModel') },
     ...(missing ? [{ value: profileId, label: t('settings.contextAware.modelMissingOption') }] : []),
     ...profiles
       .filter((profile) => isProfileComplete(profile) || profile.id === profileId)
@@ -87,7 +90,7 @@ export default function ContextSelectionModelSetting() {
   // 和卡片标题那一行同一个结构：左边名称 + 一行说明，右边控件。下拉框固定窄宽度，
   // 列表右对齐往左展开（menuAlign="end"），长模型名不会把控件撑宽。
   return (
-    <div className="mt-4 border-t border-border pt-4">
+    <div className="py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div className="min-w-0 flex-[1_1_16rem]">
           <p id="context-selection-ai-label" className="text-sm text-foreground">

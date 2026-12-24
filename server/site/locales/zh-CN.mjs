@@ -19,11 +19,9 @@ export default {
   nav: {
     label: '主导航',
     home: 'SayIt 首页',
-    // 和 App 里的叫法一致（侧边栏「AI 整理」）；「三种模式」「提示词」被认为奇怪（2026-10-16）。
-    rules: 'AI 整理',
+    // 只留三项（2026-12-22，对照豆包输入法）：其余小节往下滚就看到，用户反馈在页脚。
+    features: '功能',
     selfhost: '私有部署',
-    models: '支持模型',
-    app: '界面演示',
     faq: '常见问题',
     feedback: '用户反馈',
     github: 'SayIt 的 GitHub 仓库',
@@ -33,18 +31,17 @@ export default {
     switchTo: { href: '/', hreflang: 'en', label: 'EN', title: 'Switch to English' },
   },
   // App 悬浮窗里的固定文字，与 client/src/i18n/locales/zh-CN.json 一致。
-  overlay: { live: '实时识别', listening: '正在聆听…', processing: '处理中' },
+  overlay: { listening: '正在聆听…', processing: 'AI 整理中' },
   hero: {
+    // 口号固定是「随口说，出色写。」，不要改（用户 2026-12-22）。
     // 一行，不换行：用户要求（2026-10-13）。字号由 CSS 按栏宽算，保证 8 个字放得下。
     title: '随口说，出色写。',
-    lead: '按下右 Alt 说出需求，整理好的提示词直接打进 Claude Code、Codex、Kiro 的输入框。聊天、邮件、文档里也一样能用。',
+    lead: '按一下右 Alt，想到什么就说什么，整理好的文字落在光标处。免费，开源。',
     cta: '下载 Windows 版',
     ctaMac: '下载 Mac 版',
-    cta2: '在浏览器里试试',
     macNote: 'Mac 版需要 Apple 芯片和 macOS 14 及以上',
-    facts: ['免费开源', '提示词完全自定义', '支持团队本地化部署'],
     stage: {
-      label: '示意动画：分别在 Claude Code、Codex 和 Kiro 里口述需求。悬浮窗实时显示识别出的原话，说完后 AI 去掉口头禅、按改口后的说法、纠正术语，再把整理好的提示词粘贴进输入框。',
+      label: '示意动画：分别在 Claude Code、Codex、Kiro 和 Amazon Quick 里口述需求。悬浮窗实时显示识别出的原话，说完后 AI 去掉口头禅、按改口后的说法整理成清楚的条目，再放进输入框。',
       switchLabel: '选择 AI 工具',
       // 三个工具的界面文字（英文）在 build.mjs 的 TOOL_UI 里；这里只放对话内容。
       tabs: [
@@ -52,33 +49,28 @@ export default {
           app: 'claude',
           name: 'Claude Code',
           title: '✳ Claude Code',
-          cwd: 'C:\\Users\\me\\shop',
+          cwd: 'C:\\Users\\me\\countdown',
           history: [
-            ['user', '登录页的表单校验有问题，帮我看看'],
-            ['tool', 'Read(src/pages/Login.tsx)', 'Read 86 lines'],
-            ['tool', 'Update(src/pages/Login.tsx)', 'Updated src/pages/Login.tsx with 4 additions and 1 removal'],
-            ['text', '已修好表单校验，测试全部通过。接下来做什么？'],
+            ['user', '我想做一个倒数日的小网页'],
+            ['text', '好的。想要哪些功能？随便说说。'],
           ],
-          said: '嗯，把那个瑞翠逻辑抽成一个哈克，超时改成二十秒，不对，三十秒，然后顺便补上单元测试。',
-          typed: '把 retry 逻辑抽成一个 hook，超时改成 30 秒，顺便补上单元测试。',
+          said: '嗯，写上名字和日期，就能看到还剩几天，早加的，不对，快到的排前面，然后生日要每年自动重新算。',
+          typed: '1. 写上名字和日期，就能看到还剩几天\n2. 快到的排在前面\n3. 生日每年自动重新算',
           secs: 7,
         },
         {
           // Codex 桌面版（图形界面），不是 CLI：用户要求（2026-10-16）。
           app: 'codex',
           name: 'Codex',
-          thread: '检查发版脚本',
+          thread: '整理下载文件夹',
           threads: [
-            ['sayit', [['检查发版脚本', 'now'], ['修复更新死循环', '2d']]],
-            ['shop', [['登录页表单校验', '5d']]],
+            ['我的文件', [['整理下载文件夹', 'now'], ['合并三张报销表', '2d']]],
           ],
           history: [
-            ['user', '先读一下发版相关的脚本'],
-            ['tool', 'Explored 2 files', 'release_preflight.ps1, publish_update.ps1'],
-            ['text', '已读完 12 个文件，随时可以开始。'],
+            ['text', '下载文件夹里有 214 个文件，想怎么整理？'],
           ],
-          said: '发版前帮我检查三件事，第一版本号对不对，第二测试有没有全过，第三，嗯，更新日志补上没有。',
-          typed: '发版前帮我检查三件事：\n1. 版本号对不对\n2. 测试有没有全过\n3. 更新日志补上没有',
+          said: '图片放一起，文档放一起，嗯，重复的都删了，不对，先别删，列个清单给我看看。',
+          typed: '这样整理：\n1. 图片放一起\n2. 文档放一起\n3. 重复的先别删，列个清单给我看',
           secs: 6,
         },
         {
@@ -86,361 +78,159 @@ export default {
           name: 'Kiro',
           project: 'notes-app',
           file: 'design.md',
-          session: '笔记缓存设计',
-          doc: ['# 设计文档', '', '## 概述', '笔记读多写少，列表页需要缓存。', '', '## 缓存', '- 方案：待定', '- 失效：保存笔记时清除'],
+          session: '笔记应用设计',
+          doc: ['# 设计文档', '', '## 概述', '一个简单的笔记应用，打开就能写。', '', '## 第一版的功能', '- 新建、修改、删除笔记', '- 搜索：待定'],
           history: [
-            ['user', '按这个需求写一份设计文档'],
-            ['text', '设计文档已生成，缓存方案还没定，你想用哪种？'],
-            ['files', ['requirements.md', 'design.md']],
+            ['text', '设计文档写好了。搜索要不要放进第一版？'],
           ],
-          said: '设计文档里缓存那块用瑞迪斯，不对，先用内存缓存，以后再换。',
-          typed: '设计文档里的缓存先用内存缓存，以后再换成 Redis。',
+          said: '第一版先不做搜索，嗯，先把分类做了，不对，先做标签，搜索下一版再加。',
+          typed: '第一版先做标签，搜索下一版再加。',
           secs: 5,
+        },
+        {
+          app: 'quick',
+          name: 'Amazon Quick',
+          recent: ['本周客户反馈', '差旅报销整理'],
+          history: [
+            ['user', '汇总一下本周的客户反馈'],
+            ['text', '汇总好了，一共 46 条，退款和物流提得最多。接下来要做什么？'],
+          ],
+          said: '整理成一份周报，重点写退款，呃，退款和物流，再做成两页，不对，三页 PPT，周五之前发我。',
+          typed: '整理成一份周报：\n1. 重点写退款和物流\n2. 再做成 3 页 PPT\n3. 周五之前发我',
+          secs: 6,
         },
       ],
     },
   },
-  cleanup: {
-    title: '边想边说，不用打草稿。',
-    lead: '嗯啊、口误、说错改口，都替你收拾好。',
-    said: '你说的',
-    typed: '打出来的',
-    examples: [
-      {
-        said: '~~嗯，那个，~~我觉得这个方案~~吧，就是说，~~还是可以的。',
-        typed: '我觉得这个方案还是可以的。',
-      },
-      {
-        said: '明天上午~~十点开会，不对，改到~~十一点开会。',
-        typed: '明天上午十一点开会。',
-      },
-      {
-        said: '帮我看一下这个{{破 request}}里面的 merge {{康弗利克特}}。',
-        typed: '帮我看一下这个 pull request 里面的 merge conflict。',
-      },
-    ],
-    note: '以上为示意，实际效果取决于识别模型和 AI 模型。',
+  // 打字和说话的对比（2026-12-22）。keys 是这段话用全拼真要敲的键：每个词的拼音加一个空格选词，
+  // 数字由 build.mjs 数出来，不手写。时间按打字每分钟 60 字、说话每分钟 200 字估。改文字要连 keys 一起改。
+  race: {
+    // 以时间为主，敲键次数是旁边的小字（用户 2026-12-23）。{typing} {talking} 是下面的 secs，{saved} 是差值。
+    title: '打字 {typing} 秒，说话 {talking} 秒。',
+    unit: '秒',
+    saved: '省下 {saved} 秒',
+    lead: '同一段话，左边是打字，右边是说话。',
+    typing: { count: '敲 {n} 下键盘', secs: 75, label: '打出来的' },
+    talking: { count: '按 {n} 下快捷键', secs: 22, label: 'SayIt 写出来的', key: '右 Alt', start: '开始说', stop: '说完了' },
+    // 例子：普通人用大白话说想做个什么应用（用户 2026-12-23）。clean 是「AI 沟通」模板真实跑出来的结果。
+    keys: 'woxiang zuoyige jiali yongde caipu yingyong .jia caipu yao fangbian ,paizhangzhao ,zaixie jiju zuofa jiuxing .ranhou neng bangwo paihao zheyizhou chishenme ,bielaoshi chongfu .haiyou maicaide qingdan ,zidong liechulai ,maiwan neng dagegou .',
+    // 每段对应 keys 里的一串字母（或一个标点），播放时先出带下划线的拼音，再变成字。拼起来就是整段原文。
+    words: '我想/做一个/家里/用的/菜谱/应用/。/加/菜谱/要/方便/，/拍张照/，/再写/几句/做法/就行/。/然后/能/帮我/排好/这一周/吃什么/，/别老是/重复/。/还有/买菜的/清单/，/自动/列出来/，/买完/能/打个勾/。',
+    clean: ['做一个家庭用的菜谱应用。', '要求：', [
+      ['添加菜谱', ['操作方便', '拍张照，再写几句做法就行']],
+      ['安排每周菜单', ['排好这一周吃什么', '不要总是重复']],
+      ['生成买菜清单', ['自动列出', '买完能打个勾']],
+    ]],
+    note: '按全拼输入、打字每分钟 60 字、说话每分钟 200 字估算，识别和整理另需一两秒。',
   },
   rules: {
-    // 一节一屏（2026-11-10，对照豆包输入法页面后用户同意）：标题、一句话、三条短事实、一张分叉图。
-    // 原来右边那张「润色模式」编辑卡去掉了：下面「界面演示」的 AI 整理页本来就能改提示词，等于讲了两遍。
-    // 九个应用图标的「应用规则」并成第三条事实。
-    title: '想要什么效果，提示词自己写。',
-    lead: '同一句话，换个润色模式，打出来就不一样。',
-    facts: ['内置提示词全部公开', '自己新建模式', '按应用自动切换'],
-    inputLabel: '你说的',
-    input: '嗯，那个登录页的表单校验我修好了，然后单元测试也补上了，帮我跟产品说一声明天可以提测。',
-    builtin: '内置',
-    custom: '自定义',
-    cards: [
-      { name: '意图整理', kind: 'builtin', desc: '整理成简洁的书面文字', output: '登录页的表单校验已修复，单元测试也已补上，请告知产品明天可以提测。' },
-      { name: '忠实校对', kind: 'builtin', desc: '只改错字，保留原话', output: '登录页的表单校验我修好了，单元测试也补上了，帮我跟产品说一声明天可以提测。' },
-      { name: '中翻英忠实校对', kind: 'builtin', desc: '修正后翻译成英文', output: 'I’ve fixed the form validation on the login page and added the unit tests. Please let the product team know it’s ready for testing tomorrow.' },
-      { name: '写成提交信息', kind: 'custom', desc: '自己写的提示词', output: 'fix(login): 修复表单校验并补充单元测试', mono: true },
+    title: '怎么写，你说了算。',
+    lead: '发微信像聊天，写邮件像邮件。\n常用软件已经配好，写法随你改。',
+    note: '示意，实际效果取决于所用的模型。',
+    youSaid: '你说的',
+    apps: { wechat: '微信', outlook: 'Outlook', codex: 'Codex' },
+    // 同一句话落进两个软件（2026-12-23），和客户端「新功能」卡片里的演示是同一组句子
+    // （client/src/features/whatsNew/demoText.ts），改一边要改另一边。结果是用对应的模板真跑出来的（2026-12-23，gpt-6-luna），别凭感觉改。
+    takes: [
+      {
+        said: '嗯，字有点小，我妈看不清，按钮也弄大一点。颜色太花了，背景就用白的吧。然后首页那张图换成风景，不对，换成全家福，下面写上拍照的日期。',
+        secs: 18,
+        results: [
+          { app: 'wechat', mode: '聊天回复', ask: '网页做好了，你看看哪里要改？', text: '字有点小，我妈看不清，按钮也弄大一点，颜色太花了，背景就用白的吧，然后首页那张图换成全家福，下面写上拍照的日期' },
+          { app: 'codex', mode: 'AI 沟通', ask: '网页做好了，看看哪里要改？', text: '把首页那张图换成全家福，并在下面写上拍照日期。\n要求：\n- 字体调大，方便我妈看清\n- 按钮调大\n- 背景用白色，颜色不要太花' },
+        ],
+      },
+      {
+        said: '嗯，合同我看过了没什么问题，就是付款能不能分两次付啊，这周内给我个回复，谢谢。',
+        secs: 8,
+        results: [
+          { app: 'wechat', mode: '聊天回复', ask: '合同看过了吗？', text: '合同我看过了，没什么问题，就是付款能不能分 2 次付啊，这周内给我个回复，谢谢' },
+          { app: 'outlook', mode: '邮件', ask: '主题：回复：合同', text: '合同我看过了，没什么问题。付款能不能分两次付？\n\n麻烦您本周内回复。\n\n谢谢！' },
+        ],
+      },
     ],
+  },
+  // 上下文感知（用户 2026-12-23 提的：划线后按意思翻译、精简，接着上文的名字和序号写）。
+  // was / now 是同一份文件说之前和说之后；**…** 是选中的那段、以及换上去的结果，| 是光标。
+  // now 是用客户端真实提示词跑出来的（2026-12-23，gpt-6-luna），别凭感觉改。功能默认关闭，且不是每个软件都读得到，note 不能删。
+  context: {
+    title: '上下文感知。',
+    lead: '选中文字，你说的话就是指令。\n翻译、精简、改语气，说一句就行。\n没选中，就参考上文的名字和序号接着写。',
+    note: '默认关闭，在「AI 整理」页打开。部分软件不支持。',
+    takes: [
+      {
+        file: '入住须知.txt', does: '翻译', secs: 2,
+        said: '翻译成英文。',
+        was: '民宿入住须知\n**门锁密码是 0628，进门右手边有拖鞋。\n垃圾请放到门口的桶里，晚上十点后小声一点。**',
+        now: '民宿入住须知\n**The door lock code is 0628. There are slippers just inside the door on the right.\nPlease put the trash in the bin by the door, and keep the noise down after 10 p.m.**',
+      },
+      {
+        file: '聚餐通知.txt', does: '精简', secs: 3,
+        said: '嗯，太啰嗦了，精简一下。',
+        was: '周六聚餐\n**大家好，关于这个周六的聚餐，因为天气预报说当天可能会下雨，所以我们商量了一下，决定把地点从公园改到林予安家里，时间还是不变，还是上午十一点。**',
+        now: '周六聚餐\n**大家好，因周六可能下雨，聚餐地点改到林予安家，时间仍为上午十一点。**',
+      },
+      {
+        file: '聚餐分工.txt', does: '接着写', secs: 5,
+        said: '许木辰负责带饮料，还有，呃，纸杯。',
+        was: '周六聚餐分工\n参加的人：林予安、陈知夏、许沐晨\n\n1. 林予安：准备场地和桌椅\n2. 陈知夏：买蛋糕和水果\n3. |',
+        now: '周六聚餐分工\n参加的人：林予安、陈知夏、许沐晨\n\n1. 林予安：准备场地和桌椅\n2. 陈知夏：买蛋糕和水果\n3. **许沐晨：带饮料和纸杯。**',
+      },
+    ],
+  },
+  market: {
+    title: '模板丰富，自由分享。',
+    lead: '别人写好的，点一下就能用。\n你写的，也能分享。',
+    note: '示意，以软件里实际的模板为准。',
+    heads: ['模板市场', '我的润色模式'],
+    // [图标, 名字, 来源]。图标见 build.mjs 的 PRESET_ICON。名字别和官方模板重复，这里演示的是用户分享的。
+    shared: [['star', '朋友圈文案', '来自 小鹿'], ['service', '客服回复', '来自 阿凯'], ['book', '读书笔记', '来自 林间']],
+    builtin: ['proofread', '忠实校对'],
+    own: ['chart', '我的周报'],
+    byYou: '来自 你',
+    pending: '审核中',
+    approved: '已上架',
   },
   selfhost: {
-    title: '团队和公司，本地化部署。',
-    // 用户说这一节字太多（2026-10-16）：一句引导 + 三个短事实，其余交给示意图。
-    lead: '服务端开源，装在公司自己的服务器上。全团队共用一台，语音和文字不出内网。',
-    // 第四条是原来那张三行速度表（A10G 上 30 秒 / 1 分钟 / 5 分钟），2026-11-10 缩成一句；完整数字在 README 和 llms.txt。
-    facts: [
-      ['container', 'Docker 一条命令启动'],
-      ['link', '成员填个内网地址就能用'],
-      ['gauge', '自带并发限制和用量额度'],
-      ['zap', '5 分钟录音，A10G 上约 3 秒出字'],
-    ],
+    title: '本地化部署，数据不出内网。',
+    lead: '服务端开源，一条命令装好，全团队共用。',
     diagram: {
       boundary: '公司内网',
-      people: ['研发', '产品', '运营'],
+      people: [['研发', '在终端里写需求'], ['产品', '在文档里写评审'], ['运营', '在群里回消息']],
       server: 'SayIt 服务器',
-      serverSub: 'GPU · Qwen3-ASR',
-      llm: '内网大模型',
-      llmSub: '可选',
+      specs: [['语音识别', 'Qwen3-ASR'], ['AI 整理', '可接内网大模型'], ['录音', '识别完不保留']],
       outside: '互联网',
-      blocked: '不出内网',
     },
-    github: '在 GitHub 上查看',
-    guide: '服务器部署说明',
+    guide: '看服务器部署说明',
   },
   modes: {
-    // 用户说「本机、云端、服务器，都能用」「在语音引擎里切换，随时能换」和三张表格卡片都不好（2026-10-18）。
-    // 访客要决定的是「录音送去哪」：每张卡先说适合谁，再用一张小图画出录音走到哪，最后一行费用和准备。
-    // 2026-11-10 起卡里不再列模型（对照豆包页面，这节有四十多个图标），模型统一放到卡片下面的 strip。
-    // strip 每项的第一个值是 server/web/img/logos/ 里的文件名；'plug' 是「OpenAI 兼容」这类没有品牌的协议入口。
-    title: '录音在哪识别，你来选。',
-    lead: '区别只有两点：录音送到哪里，用的是谁的模型。',
-    pc: '你的电脑',
-    speak: '你说话',
+    // 访客要决定的是「录音送去哪」。2026-12-22 起三张卡片并成一张图：白的是你的电脑，
+    // 线停在里面就是录音没出去，线出去了就看它到哪。
+    title: '声音去哪，你来定。',
+    lead: '留在本机，或交给信得过的服务商，随时能换。',
+    // 三样东西并排，不用点就都看得到。
     items: [
-      {
-        id: 'local',
-        name: '本地模式',
-        head: '不联网也能用',
-        dest: '本机识别',
-        privacy: '录音不出电脑',
-        line: '免费，先下载一个模型，240 MB 起',
-      },
-      {
-        id: 'cloud',
-        name: '云 API 模式',
-        head: '用大厂的识别模型',
-        dest: '服务商',
-        privacy: '录音直接发给服务商，不经过 SayIt',
-        line: '用服务商的 API Key，一个月几块钱',
-      },
-      {
-        id: 'server',
-        name: '服务器模式',
-        tag: '默认',
-        head: '装好就能说',
-        dest: '服务器',
-        privacy: '录音发到你连的服务器，识别完不保留',
-        line: '体验服务器免费，有用量限制',
-      },
+      { id: 'local', name: '本机', facts: ['录音不出电脑', '免费，不用联网'] },
+      { id: 'cloud', name: '云 API', facts: ['直接发给服务商', '一个月几块钱'] },
+      { id: 'server', name: '服务器', facts: ['识别完不保留', '体验服务器免费'] },
     ],
     // 识别和 AI 整理合成一排，每家只出现一次。本地模型按出品方留一个名字：千问含本地的 Qwen3-ASR，
     // SenseVoice 代表阿里的 SenseVoice / Fun-ASR，Nemotron 代表 NVIDIA 的 Nemotron / Parakeet。
+    // 每项的第一个值是 server/web/img/logos/ 里的文件名；'plug' 是「OpenAI 兼容」这类没有品牌的协议入口。
     strip: {
-      title: '支持的模型和服务商',
-      sub: '识别和 AI 整理分开选，三种模式都能开 AI 整理。',
+      title: '识别和 AI 整理支持这些模型和服务商',
       items: [['qwen', '千问'], ['alibaba', 'SenseVoice'], ['nvidia', 'Nemotron'], ['doubao', '豆包'], ['mimo', '小米 MiMo'], ['openai', 'OpenAI'], ['gemini', 'Gemini'], ['deepseek', 'DeepSeek'], ['zhipu', '智谱 GLM'], ['groq', 'Groq'], ['openrouter', 'OpenRouter'], ['ollama', 'Ollama'], ['plug', 'OpenAI 兼容']],
     },
   },
 
   app: {
-    title: '软件界面演示',
-    lead: '这是 SayIt 主窗口的网页版，每个按钮都能点。',
-    tryLabel: '试试看',
-    tries: [['history', '翻历史记录'], ['engine', '换识别方式'], ['ai', '改润色提示词'], ['settings:appearance', '换悬浮窗样式']],
-    window: 'SayIt',
-    aiToggle: 'AI 整理',
-    nav: { home: '首页', history: '历史', engine: '语音引擎', hotwords: '热词', ai: 'AI 整理', providers: 'AI 供应商', settings: '设置', about: '关于' },
-    home: {
-      title: '随口说，出色写',
-      subtitle: ['按下', '右 Alt', '开始口述，再按一次结束并插入文本。'],
-      stats: [
-        ['clock', '总口述时间', [['14', '小时'], ['53', '分钟']]],
-        ['mic', '口述字数', [['19.0万', '字']]],
-        ['zap', '节省时间', [['63', '小时'], ['16', '分钟']]],
-        ['type', '平均口述速度', [['213', '每分钟字数']]],
-      ],
-      recentLabel: '最后的转录',
-      recent: '有三件事：1. 修复漏洞的 Bug。2. 推送到 GitHub 看看。3. 最后再告诉我结果。',
-    },
-    history: {
-      title: '历史记录',
-      tabs: ['全部', '收藏'],
-      search: '搜索历史关键词',
-      empty: '没有找到匹配的记录',
-      day: '今天',
-      rawLabel: 'ASR 原文',
-      items: [
-        { time: '20:31', text: '1. 先修复漏洞的 bug。2. 推送到 GitHub 看看。3. 最后告诉我结果。', raw: '有三个事情，先修复漏洞的 bug 吧。呃，然后推送到 GitHub 看看，最后再告诉我结果。', meta: ['云 API', 'ASR: Doubao-Seed-ASR-2.0', 'AI: deepseek-flash', '语音 5.6s'] },
-        { time: '20:26', text: '解释的内容太多了，你直接这两段，每一段用一段话分一些要点解释一下就行了。', raw: '嗯解释的内容太多了，你直接这两段，每一段用一段话分一些要点解释一下就行了。', meta: ['本地', 'ASR: SenseVoice Small', '语音 6.2s'] },
-        { time: '17:07', text: '把 retry 逻辑抽成一个 hook，超时改成 30 秒，顺便补上单元测试。', raw: '嗯，把那个瑞翠逻辑抽成一个哈克，超时改成二十秒，不对，三十秒，然后顺便补上单元测试。', meta: ['服务器', 'ASR: Qwen3-ASR-1.7B', 'AI: deepseek-flash', '语音 7.1s'] },
-        { time: '16:52', text: '明天上午十一点开会，记得带上新版本的设计稿。', raw: '明天上午十点开会，不对，十一点，记得带上那个新版本的设计稿。', meta: ['云 API', 'ASR: qwen3-asr-flash', '语音 4.8s'] },
-        { time: '16:50', text: 'Here’s the plan: 1. Fix the login bug. 2. Push it to GitHub. 3. Tell me the results.', raw: '计划是先修登录的 bug，然后推到 GitHub，最后告诉我结果。', meta: ['云 API', 'AI: 中翻英忠实校对', '语音 5.0s'] },
-      ],
-    },
-    engine: {
-      title: '语音引擎',
-      subtitle: '选择语音转文字的运行方式，并配置对应的识别服务。',
-      modeTitle: '工作模式',
-      ready: '就绪',
-      modes: [
-        { id: 'local', icon: 'cpu', title: '本地模式', desc: '语音识别完全在本机运行，无需联网', detail: '不开启 AI 整理时数据全程留在本地；开启后文本会发送给 AI 整理。' },
-        { id: 'cloud', icon: 'cloud', title: '云 API 模式', desc: '使用你自己的云服务商密钥', detail: '音频和文本会发送到你配置的云服务商处理。' },
-        { id: 'server', icon: 'server', title: '服务器模式', desc: '连接自部署的远程服务器', detail: '音频发送到服务器处理后不保留，仅本地保存结果。' },
-      ],
-      asrTitle: '语音识别 (ASR)',
-      asrDesc: '点一张即启用，它的供应商与密钥会一起生效。卡上的耗时是用内置测试音频真跑一次测出来的。',
-      testAll: '测试全部',
-      add: '新建',
-      cards: [
-        ['豆包 ASR', 'Doubao-Seed-ASR-2.0', 620, '准确率高、速度快，日常口述首选。'],
-        ['千问 ASR 流式', 'qwen3-asr-flash-realtime', 512, '边说边出字，悬浮窗能看到实时字幕。'],
-        ['小米 MiMo', 'mimo-v2.5-asr', 694, '备选，需要小米的 API Key。'],
-        ['千问 ASR', 'qwen3-asr-flash', 526, '多语种表现好，录完一次性出字。'],
-        ['千问 3.5 Omni Plus', 'qwen3.5-omni-plus', 752, '识别加整理一步完成，不用再配 AI 服务。'],
-        ['千问 3.5 Omni Flash', 'qwen3.5-omni-flash', 525, '同上，更快更便宜，质量略低。'],
-      ],
-    },
-    hotwords: {
-      title: '热词',
-      subtitle: '把人名和专业术语加进来，识别和整理时会优先写对。',
-      placeholder: '输入一个词，按回车添加',
-      add: '添加',
-      remove: '删除',
-      words: ['Qwen3-ASR', 'Claude Code', 'Kubernetes', 'pull request', 'SayIt', '张伟', '飞书', 'Redis'],
-    },
-    ai: {
-      title: 'AI 整理',
-      subtitle: '配置 AI 如何整理识别出的文字（校对开关、提示词预设、按应用的规则）。',
-      toggles: [
-        ['AI 整理', '开启后，会自动整理口述内容，修正错字、整理语序', true],
-        ['热词注入提示词', '把热词表注入 AI 提示词，进一步提升这些热词的识别准确率。', true],
-      ],
-      presetsTitle: '润色模式',
-      presetsDesc: '选择或自定义 AI 对语音文本的处理方式。',
-      langs: ['中文', 'English'],
-      add: '新建',
-      builtin: '内置',
-      edit: '编辑提示词',
-      editHint: '直接改，改完就生效。',
-      presets: [
-        ['意图整理', '你是语音文本精炼助手。输入是 ASR 语音识别的原始转写，你的任务是将其清洗为逻辑清晰、准确且简洁的干净文本。\n【核心原则】去掉口头禅和重复；以说话人最后一次改口为准；保留技术名词原文；口述的步骤整理成编号列表。'],
-        ['忠实校对', '你是语音转文字「忠实校对」助手。输入是 ASR（语音识别）的原始转写，你的任务是修正错误、清理格式并规范专业术语，同时尽量保留原话的措辞和语气。'],
-        ['中翻英忠实校对', '你是语音转文字「中翻英忠实校对」助手。输入是中文 ASR（语音识别）的原始转写，你的任务是先在理解层面修正中文识别错误，再忠实地翻译成自然的英文。'],
-        ['口语化整理', '你是语音转文字「口语化整理」助手。输入是 ASR 语音识别的转写，它本来就是一个人随口说出来的话——保持口语感，只去掉明显的口头禅和重复。'],
-      ],
-    },
-    providers: {
-      title: 'AI 供应商',
-      subtitle: '选择并配置提供 AI 整理能力的服务商与密钥。',
-      cardTitle: 'AI 服务',
-      cardDesc: '点一张即启用，它的地址、密钥、模型会一起生效。',
-      testAll: '测试全部',
-      add: '新建',
-      items: [
-        ['deepseek-flash', 'DeepSeek', 385],
-        ['qwen3.6-flash', '通义千问', 423],
-        ['doubao-seed-2-0-lite', '豆包（火山方舟）', 3000],
-        ['doubao-seed-2-0-mini', '豆包（火山方舟）', 1000],
-        ['mimo-v2.5-pro', '小米 MiMo', 782],
-        ['glm-4.7-flash', 'OpenAI 兼容 · open.bigmodel.cn', 610],
-        ['qwen3:8b', 'Ollama · 本机', 940],
-        ['openai/gpt-oss-20b', 'Groq', 1200],
-      ],
-    },
-    // 设置弹窗的四页，文字取自 client/src/i18n/locales/zh-CN.json，顺序同 App。
-    settings: {
-      nav: [['general', '设置', 'settings'], ['appearance', '外观', 'palette'], ['stats', '使用统计', 'user'], ['diag', '诊断', 'stethoscope']],
-      close: '关闭',
-      general: {
-        title: '设置',
-        language: { title: '界面语言', hint: '只改变界面文字，不影响语音识别的语种。', value: '简体中文', options: ['简体中文', 'English'] },
-        shortcuts: {
-          title: '键盘快捷键',
-          esc: '录音或识别处理期间按 Esc 可以取消本次识别，不会插入文字，录音也不会保留。',
-          items: [
-            ['免提模式', '适合持续说话：按一次开始录音，再按一次结束，全程无需按住快捷键', '右 Alt'],
-            ['按住说话', '适合随按随说：完整按下设定的按键或组合后开始录音，松开任意一个按键即结束', '右 Ctrl'],
-            ['语音翻译', '按一次开始说话，再按一次结束，说的话翻译成目标语言后写进光标处', 'Alt + Q'],
-            ['随便问', '按一次开始提问，再按一次结束，答案显示在屏幕下方的卡片里', 'Alt + A'],
-          ],
-        },
-        mic: { title: '麦克风', label: '选择麦克风', value: '系统默认（麦克风阵列）', options: ['系统默认（麦克风阵列）', 'Blackwire 5220', '麦克风阵列'], test: '测试麦克风', testing: '测试中...' },
-        prefs: {
-          title: '偏好设置',
-          items: [
-            ['录音就绪提示音', '按下热键后，录音准备好时播放一声短促提示音', true],
-            ['录音时静音系统声音', '录音期间临时静音外放，避免被麦克风录入', false],
-            ['插入文本后保护剪贴板', '插入完成后自动还原为插入前的剪贴板内容，避免占用剪贴板', true],
-          ],
-        },
-        app: { title: '应用', item: ['开机自启动', '系统启动时自动运行 SayIt'] },
-        history: { title: '历史记录', desc: '保存每次转写的文本与录音到本地历史，可随时回看、复制和重新识别。' },
-        audio: { title: '音频保留', desc: '录音结束后自动保存音频文件到本地，可在历史记录中回放和重新识别。', label: '保留时长', value: '30 天', options: ['7 天', '30 天', '90 天', '永久'] },
-      },
-      appearance: {
-        title: '外观',
-        themeTitle: '应用主题',
-        themes: [['light', '浅色'], ['dark', '深色'], ['warm', '暖色']],
-        overlayTitle: '悬浮窗样式',
-        waveLabel: '波形主题',
-        waves: [['white', '黑底白色'], ['blue', '黑底蓝色'], ['rainbow', '黑底彩色']],
-        lengthLabel: '悬浮窗长度',
-        lengths: [['long', '长'], ['medium', '中'], ['short', '短']],
-        durationTitle: '显示录音时长',
-        durationDesc: '关闭后仅显示波形',
-        streamTitle: '流式实时字幕',
-        streamDesc: '说话时在悬浮窗上实时显示识别文字（支持豆包、千问、OpenAI、Gemini 实时识别）',
-        preview: '悬浮窗预览',
-        previewText: '今天下午三点和团队开个会，把新版本的方案先过一遍',
-      },
-      stats: {
-        title: '使用统计',
-        since: '自 2026-08-02 起，已使用 72 天',
-        cards: [['累计字数', '19.0 万'], ['历史记录', '2,816 条'], ['口述时长', '14 小时 53 分'], ['节省时间', '63 小时 16 分'], ['平均每次字数', '67'], ['平均口述速度', '213 字/分'], ['单次最长录音', '4 分 38 秒'], ['日均使用', '39 次']],
-        hoursTitle: '使用时段',
-        hours: [2, 1, 0, 0, 0, 0, 1, 4, 18, 46, 61, 52, 20, 33, 58, 64, 55, 49, 26, 18, 30, 37, 21, 8],
-        buckets: ['凌晨', '上午', '下午', '晚上'],
-        modeTitle: '工作模式',
-        modes: [['云 API', 62], ['本地', 25], ['服务器', 13]],
-        presetTitle: 'Prompt 预设',
-        presets: [['意图整理', 71], ['忠实校对', 18], ['写成提交信息', 11]],
-        appsTitle: '应用使用次数',
-        apps: [['Claude Code', 912], ['微信', 604], ['Codex', 431], ['Kiro', 377], ['Outlook', 168]],
-        timesUnit: ' 次',
-      },
-      diag: {
-        title: '诊断',
-        statusTitle: '系统状态',
-        refresh: '刷新状态',
-        checking: '检测中...',
-        rows: [
-          ['工作模式', '云 API 模式'],
-          ['ASR', '豆包 ASR（Doubao-Seed-ASR-2.0）'],
-          ['本地引擎', 'Vulkan · 进程内存 612 MB · transcribe.cpp 0.4.2'],
-          ['计算设备', 'NVIDIA GeForce RTX 4060（独立显卡，8 GB）'],
-          ['AI 整理', 'DeepSeek（deepseek-flash）'],
-        ],
-        faqTitle: '常见问题',
-        faq: {
-          q: '识别完成后，文字没有插入到输入框？',
-          items: [
-            ['先点一下输入框：', '光标要在里面。'],
-            ['说话时别切窗口：', '结束录音那一刻光标还得在输入框里。'],
-            ['所有程序都插不进：', '多是安全软件拦的（如 360），把 SayIt 加进信任列表。'],
-            ['游戏、安装程序插不进：', '它们以管理员运行，让 SayIt 也以管理员运行。'],
-            ['只有某个程序插不进：', 'SayIt 还认不出它的输入框，先用卡片上的复制按钮拿走文字。'],
-          ],
-          footer: '都没用？用下方「问题反馈与诊断」选「文字没插进去」提交。',
-        },
-        logTitle: '运行日志',
-        logHint: '显示最近 200KB 日志内容',
-        logTabs: [['error', '错误'], ['warn', '警告'], ['all', '全部']],
-        openFolder: '打开日志所在文件夹',
-        log: [
-          ['info', '20:31:02 [hotkey] hands-free start key=RightAlt'],
-          ['info', '20:31:02 [recorder] Recording started mic="麦克风阵列"'],
-          ['info', '20:31:08 [asr] doubao ok chars=41 asr_ms=612'],
-          ['info', '20:31:09 [llm] deepseek-flash ok ms=566'],
-          ['info', '20:31:09 [inject] gate=uia sent=4 target=WindowsTerminal.exe'],
-          ['warn', '20:42:15 [mic] low input level, rms=0.006'],
-          ['info', '20:42:19 [asr] doubao ok chars=18 asr_ms=540'],
-          ['error', '21:03:47 [llm] request timed out after 15s, fell back to raw text'],
-          ['info', '21:03:47 [inject] gate=caret sent=4 target=Weixin.exe'],
-        ],
-      },
-    },
-    about: {
-      title: '关于',
-      line: '免费开源的语音输入法，支持 Windows 和 Mac。',
-      github: '在 GitHub 上查看源码',
-    },
-  },
-  demo: {
-    title: '在浏览器里试试',
-    lead: '说几秒钟，录音会发到 SayIt 体验服务器识别。',
-    // 5 分钟和 App 的单次上限一致（MAX_RECORDING_SEC = 300），服务器 web_demo.max_duration_sec 默认也是 300。
-    points: [['wand2', '说完自动整理成书面文字'], ['clock', '一次最长 5 分钟'], ['user', '不用安装，也不用注册']],
-    window: 'SayIt 在线体验',
-    start: '开始录音',
-    resultLabel: '识别结果',
-    placeholder: '点左边的按钮开始说话，识别出的文字会显示在这里。',
-    rawLabel: '识别原文',
-    copy: '复制文本',
-    again: '重新录音',
-    play: '播放录音',
-    downloadAudio: '下载录音',
-    speed: '播放速度',
-    noscript: '在线体验需要 JavaScript 和麦克风。桌面客户端不受影响。',
+    title: '界面简洁，一看就会。',
+    lead: '这就是真实的软件，随手点点看。',
+    frameTitle: 'SayIt 主窗口（演示数据）',
   },
   faq: {
     title: '常见问题',
-    // 每条第一句就是答案，再补一个具体细节。用户说原来的回答写得不好（2026-10-18）：绕、长、像说明书。
+    // 每条第一句就是答案，再补一个具体细节（2026-10-18）。只留决定装不装的六条（2026-12-22）。
     items: [
       {
         q: '要钱吗？',
@@ -451,41 +241,26 @@ export default {
         a: '历史记录和录音只存在你自己的电脑上。本地模式录音不出电脑；云 API 模式直接发给你选的服务商；服务器模式发到服务器识别，识别完不保留。',
       },
       {
-        q: '支持 Mac 和手机吗？',
-        a: 'Mac 支持，需要 Apple 芯片（M1 及以后）和 macOS 14 及以上，在 GitHub 下载 dmg 安装。手机版暂时没有。',
-      },
-      {
         q: '要换掉我现在的输入法吗？',
         a: '不用。SayIt 只占一个快捷键，打字照常用你的输入法，想说话时按一下快捷键就行。',
       },
       {
-        q: '在 Claude Code、Codex、Kiro 里能用吗？',
-        a: '能。文字会打在当前光标处，终端、IDE、浏览器、聊天软件都行。内置的「口语化整理」就是为给 AI 下指令准备的，也可以按应用自动切换。',
-      },
-      {
         q: '快捷键怎么用？',
-        a: '默认按一下右 Alt 开始说，再按一下结束，整理好的文字直接打出来。快捷键能换成别的键或鼠标侧键。习惯按住说话的，可以另设一个按住说话的键，按住说、松开就停。语音翻译和随便问各自设一个组合键就能用。Mac 上默认按一下右 ⌘ 开始和结束。',
+        a: '默认按一下右 Alt 开始说，再按一下结束，整理好的文字直接打出来。想按住说也行：按住超过 0.3 秒，松开就停。快捷键能换成别的键或鼠标侧键。Mac 上默认是右 ⌘。',
       },
       {
-        q: '电脑配置要求高吗？',
-        a: '不高，不需要显卡。服务器模式和云 API 模式对电脑没有要求；本地模式用 CPU 就能跑，有显卡会自动加速。',
-      },
-      {
-        q: '支持哪些语言？',
-        a: '中文、英文和中英混说都没问题。其他语言要看模型：本地的 Nemotron 3.5 支持 32 种，云端的 OpenAI、Gemini 支持得更多。',
-      },
-      {
-        q: '公司内部怎么部署？',
-        a: '准备一台 16 GB 显存以上的 NVIDIA 显卡服务器，用 Docker Compose 一条命令启动。成员在「语音引擎 → 服务器模式」里填上服务器地址就能用。',
+        q: '支持哪些系统，配置要求高吗？',
+        a: 'Windows 10 / 11，以及 Apple 芯片（M1 及以后）、macOS 14 及以上的 Mac，手机版暂时没有。配置要求不高，不需要显卡：本地模式用 CPU 就能跑，另外两种模式对电脑没有要求。',
       },
       {
         q: '和 Typeless、Wispr Flow 比怎么样？',
         a: '做的是同一件事。它们是订阅制的云服务；SayIt 免费开源，提示词能自己写，识别也能放在本机或公司内网。Windows 和 Mac 都能用。',
+        guide: 'faqTypeless',
       },
     ],
   },
   closer: {
-    title: '按下右 Alt，开口就行。',
+    title: '下一句，用说的。',
     lead: '免费下载，支持 Windows 10 / 11 和 macOS 14 及以上。',
   },
   footer: {
@@ -497,7 +272,6 @@ export default {
     download: '下载',
     releases: '所有版本',
     changelog: '更新日志',
-    demo: '在线体验',
     serverGuide: '服务器部署说明',
     asrGuide: '语音识别配置',
     aiGuide: 'AI 润色配置',
@@ -505,8 +279,16 @@ export default {
     feedback: '用户反馈',
     contributing: '贡献指南',
     video: 'B 站视频介绍',
-    wechat: '关注公众号，第一时间收到更新',
-    // 许可证以后要换成 Apache-2.0（用户 2026-10-13），换的时候改这里和 build.mjs 的 LICENSE_URL。
+    // 二维码图由 ../make-qr.py 生成。顺序：公众号、B 站、小红书。
+    follow: {
+      title: '扫码关注',
+      items: [
+        ['wechat', '公众号', '自刘地'],
+        ['bilibili', 'B 站', '自刘地', 'https://space.bilibili.com/408773931'],
+        ['xiaohongshu', '小红书', '自刘地', 'http://xhslink.com/m/AKvGPMtRLPZ'],
+      ],
+    },
+    // 继续用 AGPL-3.0（用户 2026-12-23）。以后要换，改这里和 build.mjs 的 LICENSE_URL。
     license: '以 AGPL-3.0 协议开源。',
     credits: '由 crosswk 和贡献者开发。',
   },
@@ -518,6 +300,7 @@ export default {
       '本地 GGUF 模型离线识别，支持显卡加速',
       '云 API 模式，使用自己的识别和 AI 服务商密钥',
       '自带服务端，可用 Docker Compose 部署在公司内网给团队共用',
+      '选中文字后用说话来翻译、精简或改写，也能接着上文的人名、术语和序号往下写',
       '热词、实时字幕和本地历史记录',
     ],
   },

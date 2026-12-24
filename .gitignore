@@ -21,10 +21,15 @@ server/docs/
 server/scripts/
 server/benchmarks/
 server/mytestwav.txt
+# 官网「软件界面演示」嵌的真实前端，client/dev-preview/build-site-demo.mjs 生成，部署前现打
+server/web/app-demo/
 
 # ── Client dev artifacts ──
 client/scripts/*
 !client/scripts/check-i18n.mjs
+# 界面规范检查及其基线（run-tests.ps1 会调用）
+!client/scripts/check-ui.mjs
+!client/scripts/ui-baseline.json
 # macOS 自签名证书与发布打包脚本，发版要用，进仓库
 !client/scripts/macos/
 client/dist/

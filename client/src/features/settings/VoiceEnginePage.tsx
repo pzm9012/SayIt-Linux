@@ -1,7 +1,8 @@
 // 语音引擎设置页面 — 工作模式 + ASR 识别服务配置 + 识别测试
 
 import { useEffect, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { SlidersHorizontal } from 'lucide-react'
+import { SettingsCollapsibleGroup, SettingsPanel } from './SettingsLayout'
 import { getSetting, setSetting } from '@/services/store'
 import { switchProvider, getWorkMode, type WorkMode } from '@/services/transcription'
 import { refreshRecorderSettings, reconnectProvider } from '@/services/recorder'
@@ -14,14 +15,11 @@ import LocalModeSection, { LocalModeAdvancedSection } from './LocalModeSection'
 import ServerSection from './ServerSection'
 import AsrTestSection from './AsrTestSection'
 import { useT } from '@/i18n/useT'
-import { PageTitle } from '@/components/ui/info-tip'
+import { PageHeader } from '@/components/ui/page-header'
 
 export default function VoiceEnginePage() {
   const t = useT()
   const [workMode, setWorkMode] = useState<WorkMode>(getWorkMode)
-  // 本地模式的次级设置默认收起。原来这 4 张卡与"选模型"完全等权地平铺在一起，
-  // 本地模式一屏 7 个同级标题、27 个控件，用户没法判断哪几个是必须做的。
-  const [advancedOpen, setAdvancedOpen] = useState(false)
 
   useEffect(() => {
     getSetting('workMode', 'server').then((value) => {
@@ -44,45 +42,30 @@ export default function VoiceEnginePage() {
 
   return (
     <div className="mx-auto max-w-4xl">
-      <PageTitle title={t('nav.voiceEngine')} info={t('voiceEngine.subtitle')} />
+      <PageHeader title={t('nav.voiceEngine')} info={t('voiceEngine.subtitle')} />
 
-      <div className="space-y-6">
+      {/* 宽度、分组间距和设置页 / AI 整理页一致（SettingsLayout） */}
+      <div className="space-y-10">
         <WorkModeSection value={workMode} onChange={(m) => void handleWorkModeChange(m)} />
 
         {/* id 供「工作模式」右上角的「待配置」徽标点击后滚动定位 */}
         <div id="engine-config" className="space-y-6">
           {workMode === 'local' && <LocalModeSection />}
-          {workMode === 'server' && <ServerSection />}
+          {/* 服务器模式只有地址、语言两行，「识别测试」并进同一组，不再单独悬在下面 */}
+          {workMode === 'server' && <ServerSection><AsrTestSection workMode={workMode} /></ServerSection>}
           {workMode === 'cloud_api' && <CloudAPISection />}
-          {workMode === 'cloud_api' && <CloudAsrLanguageSection />}
+          {/* 云 API 模式同理：「识别测试」跟「识别语言」排在一起。原来它单独悬在下面，和上面隔 40px、又没有线，间距看着怪 */}
+          {workMode === 'cloud_api' && <CloudAsrLanguageSection><AsrTestSection workMode={workMode} /></CloudAsrLanguageSection>}
         </div>
 
-        <AsrTestSection workMode={workMode} />
+        {/* 本地模式下「识别测试」单独一行，也装进框里，和别的分组一样（服务器、云 API 模式里它跟在识别语言下面，已经在框里） */}
+        {workMode === 'local' && <SettingsPanel><AsrTestSection workMode={workMode} /></SettingsPanel>}
 
+        {/* 本地模式的次级设置默认收起。原来展开后是四张并排的卡片，现在是一个面板里的四行 */}
         {workMode === 'local' && (
-          <section className="space-y-6">
-            <button
-              type="button"
-              aria-expanded={advancedOpen}
-              aria-controls="local-advanced"
-              onClick={() => setAdvancedOpen(!advancedOpen)}
-              className="flex w-full items-center gap-2 rounded-md px-1 py-2 text-left text-sm text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ChevronDown
-                className={`h-4 w-4 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-                aria-hidden
-              />
-              <span className="font-medium">{t('voiceEngine.advanced')}</span>
-              <span className="text-xs">{t('voiceEngine.advancedDesc')}</span>
-              <span className="h-px flex-1 bg-border" aria-hidden />
-            </button>
-
-            {advancedOpen && (
-              <div id="local-advanced" className="space-y-6">
-                <LocalModeAdvancedSection />
-              </div>
-            )}
-          </section>
+          <SettingsCollapsibleGroup icon={SlidersHorizontal} title={t('voiceEngine.advanced')} summary={t('voiceEngine.advancedDesc')}>
+            <LocalModeAdvancedSection />
+          </SettingsCollapsibleGroup>
         )}
       </div>
     </div>

@@ -13,13 +13,14 @@
 // 只允许一个 run 在飞（库内部用 per-model 锁保证）。所以这里用一个全局
 // Mutex<Option<Loaded>> 常驻，推理时拿 &mut。
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use transcribe_cpp::{
-    Backend, DeviceType, Feature, Itn, Model, ModelOptions, Pnc, RunOptions, Session,
-    SessionOptions,
+    Backend, CancelToken, DeviceType, Feature, Itn, Model, ModelOptions, Pnc, RunOptions,
+    Session, SessionOptions,
 };
 #[cfg(test)]
 use transcribe_cpp::TimestampKind;
@@ -61,6 +62,8 @@ pub(crate) struct Loaded {
     /// `localAsr.language`（只有 auto/zh/en/ja/ko）不能直接透传，得按这份清单
     /// 解析成模型真正认识的那个串。详见 `resolve_language`。
     languages: Vec<String>,
+    /// 一个标点都没给时要不要重试。只有 Fun-ASR Nano 需要，原因见 `restore_punctuation`。
+    punct_retry: bool,
     session: Session,
 }
 
@@ -197,6 +200,8 @@ pub struct GgufDevice {
     /// 是不是 GPU/IGPU（只有这两类能被显式指定）。CPU 与 BLAS 之类的 ACCEL 设备
     /// 传给 `gpu_device` 会被上游判成 INVALID_ARG，整次加载失败。
     pub is_gpu: bool,
+    /// 集显。只有集显时「自动」会先实测它和 CPU 谁快，见 `load_fastest_with_igpu`。
+    pub integrated: bool,
 }
 
 /// 把设置里存的显卡标识解析成 `ModelOptions::gpu_device`。
@@ -363,6 +368,7 @@ pub fn describe_devices() -> Vec<GgufDevice> {
                 // 回落到 enumerate 的序号只是防御，两者本来就相等。
                 index: d.index.unwrap_or(i),
                 is_gpu: matches!(d.device_type, DeviceType::Gpu | DeviceType::Igpu),
+                integrated: matches!(d.device_type, DeviceType::Igpu),
                 id: d
                     .device_id
                     .clone()
@@ -463,12 +469,66 @@ fn ensure_loaded(model_id: &str, accelerator: &str, gpu_device: &str) -> Result<
     log::info!("Loading GGUF ASR model: {} ({})", model_id, path.display());
     let start = Instant::now();
 
-    let options = ModelOptions {
-        backend: resolve_backend(accelerator),
-        // 0 = 自动/首个匹配；非 0 = 指定的 ggml registry 索引。见 resolve_gpu_device。
-        gpu_device: resolve_gpu_device(gpu_device, accelerator),
+    // 「自动」+ 只有集显：集显不一定比 CPU 快（Vulkan 在不少集显上反而更慢），
+    // 实测一次再定，见 load_fastest_with_igpu。有独显、或用户明确选了 GPU/CPU/某张卡时照旧。
+    let auto_igpu = if accelerator == "auto" && (gpu_device.is_empty() || gpu_device == "auto") {
+        only_integrated_gpu(&describe_devices()).map(|d| d.id.clone())
+    } else {
+        None
     };
-    let model = Model::load_with(&path, &options)
+
+    let (entry, arch, load_ms, warmup_ms) = match auto_igpu {
+        Some(igpu_id) => load_fastest_with_igpu(model_id, &path, accelerator, gpu_device, &igpu_id)?,
+        None => {
+            let options = ModelOptions {
+                backend: resolve_backend(accelerator),
+                // 0 = 自动/首个匹配；非 0 = 指定的 ggml registry 索引。见 resolve_gpu_device。
+                gpu_device: resolve_gpu_device(gpu_device, accelerator),
+            };
+            let (mut entry, arch) = load_entry(model_id, &path, accelerator, gpu_device, &options)?;
+            let load_ms = start.elapsed().as_millis();
+            // 预热：见 warmup() 的说明。必须在放进缓存之前做完，否则并发的第一次转写会
+            // 抢在预热之前跑，白付一次 pipeline 编译。
+            let warmup_ms = warmup(&mut entry);
+            (entry, arch, load_ms, warmup_ms)
+        }
+    };
+
+    log::info!(
+        "GGUF ASR ready in {}ms (load {}ms + warmup {}ms): {} arch={} backend={} device={} langs={} max_audio_ms={} itn={} pnc={}",
+        start.elapsed().as_millis(),
+        load_ms,
+        warmup_ms,
+        model_id,
+        arch,
+        entry.backend,
+        entry.device.as_deref().unwrap_or("unknown"),
+        entry.languages.len(),
+        entry.max_audio_ms,
+        entry.supports_itn,
+        entry.supports_pnc
+    );
+
+    mark_loaded(&entry.backend, entry.device.as_deref());
+    *cache = Some(entry);
+    // 必须在释放 CACHE 锁之前刷新；否则空闲守护线程可能在这里插入并卸载
+    // 刚加载完成、马上要用于推理的模型。
+    touch_activity();
+    Ok(())
+}
+
+/// 按给定选项建一份引擎（模型 + session），不预热。返回值第二项是模型架构名，只用于日志。
+///
+/// `accelerator` / `gpu_device` 只是抄进缓存 key 的**设置值**，真正决定后端的是 `options`
+/// —— 「自动」在集显机器上可能实际跑在 CPU 上，key 仍然得是 "auto"，否则每次都对不上、反复重载。
+fn load_entry(
+    model_id: &str,
+    path: &Path,
+    accelerator: &str,
+    gpu_device: &str,
+    options: &ModelOptions,
+) -> Result<(Loaded, String), String> {
+    let model = Model::load_with(path, options)
         .map_err(|e| format!("Failed to load model ({}): {}", model_id, e))?;
 
     let backend = model.backend();
@@ -488,11 +548,10 @@ fn ensure_loaded(model_id: &str, accelerator: &str, gpu_device: &str) -> Result<
     let caps = model.capabilities();
     let arch = model.arch();
     let languages = caps.languages.clone();
-    let n_langs = languages.len();
     let supports_itn = model.supports(Feature::Itn);
     let supports_pnc = model.supports(Feature::Pnc);
     let session = model
-        .session_with(&SessionOptions::default())
+        .session_with(&session_options())
         .map_err(|e| format!("Failed to create session ({}): {}", model_id, e))?;
 
     let max_audio_ms = session
@@ -500,7 +559,7 @@ fn ensure_loaded(model_id: &str, accelerator: &str, gpu_device: &str) -> Result<
         .map(|l| l.effective_max_audio_ms)
         .unwrap_or(caps.max_audio_ms);
 
-    let mut entry = Loaded {
+    let entry = Loaded {
         model_id: model_id.to_string(),
         accelerator: accelerator.to_string(),
         gpu_device: gpu_device.to_string(),
@@ -510,35 +569,270 @@ fn ensure_loaded(model_id: &str, accelerator: &str, gpu_device: &str) -> Result<
         supports_itn,
         supports_pnc,
         languages,
+        punct_retry: arch == "funasr_nano",
         session,
     };
-    let load_ms = start.elapsed().as_millis();
+    Ok((entry, arch))
+}
 
-    // 预热：见 warmup() 的说明。必须在放进缓存之前做完，否则并发的第一次转写会
-    // 抢在预热之前跑，白付一次 pipeline 编译。
-    let warmup_ms = warmup(&mut entry);
+/// 建 session 的参数。只改 CPU 线程数，其余用库默认。
+fn session_options() -> SessionOptions {
+    SessionOptions {
+        n_threads: cpu_threads(),
+        ..Default::default()
+    }
+}
 
+/// 跑在 CPU 上的那部分算子用几个线程。
+///
+/// 库默认是「进程能用的逻辑核数，最多 8」。这在两类常见机器上不划算：
+/// - Apple Silicon（M2 是 4 性能核 + 4 能效核）：默认 8 线程会把一半活分给能效核，
+///   ggml 每个算子结束都要等所有线程到齐，慢的能效核拖住整步。
+/// - Windows 上的混合架构（Intel 12 代以后、Core Ultra）和带超线程的 CPU：逻辑核里
+///   混着能效核和同一物理核的第二个线程，同样是拖后腿的那一批。
+///
+/// 所以取「性能核的物理核数」，上限 8，这也是 llama.cpp 默认线程数的取法。
+/// 查不到拓扑时返回 0，交回库默认。
+/// `SAYIT_ASR_THREADS` 环境变量可以覆盖，只给实测对比用。
+fn cpu_threads() -> i32 {
+    static THREADS: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        if let Some(n) = std::env::var("SAYIT_ASR_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .filter(|n| *n >= 0)
+        {
+            log::info!("Local ASR CPU threads overridden by SAYIT_ASR_THREADS={}", n);
+            return n;
+        }
+        let n = performance_core_count().map(|n| n.clamp(1, 8) as i32).unwrap_or(0);
+        log::info!("Local ASR CPU threads: {} (0 = library default)", n);
+        n
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn performance_core_count() -> Option<u32> {
+    crate::platform::macos::sysinfo::performance_core_count()
+}
+
+/// 只数效率等级最高的那一档物理核（性能核）。非混合架构的 CPU 所有核同一档，
+/// 结果就是物理核数（超线程不算）。
+#[cfg(windows)]
+fn performance_core_count() -> Option<u32> {
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    let mut len: u32 = 0;
+    // 第一次只问要多大的缓冲区，按约定会返回 ERROR_INSUFFICIENT_BUFFER
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
+    if len == 0 {
+        return None;
+    }
+    // 记录是变长的，用 u64 数组保证对齐
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX),
+            &mut len,
+        )
+    }
+    .ok()?;
+    let base = buf.as_ptr() as *const u8;
+    let mut classes: Vec<u8> = Vec::new();
+    let mut offset = 0usize;
+    while offset + std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() <= len as usize {
+        let info = unsafe { &*(base.add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) };
+        if info.Relationship == RelationProcessorCore {
+            classes.push(unsafe { info.Anonymous.Processor.EfficiencyClass });
+        }
+        if info.Size == 0 {
+            break;
+        }
+        offset += info.Size as usize;
+    }
+    count_top_class(&classes)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn performance_core_count() -> Option<u32> {
+    None
+}
+
+/// 每个物理核一个效率等级（越大越快），返回最高那一档的核数。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn count_top_class(classes: &[u8]) -> Option<u32> {
+    let top = *classes.iter().max()?;
+    Some(classes.iter().filter(|c| **c == top).count() as u32)
+}
+
+/// 机器上的 GPU 是不是**全是集显**；是就返回第一张（也就是「自动」会挑中的那张）。
+/// 有任何一张独显就返回 None：独显比 CPU 快是常态，不值得每台机器都测一遍。
+fn only_integrated_gpu(devices: &[GgufDevice]) -> Option<&GgufDevice> {
+    let mut gpus = devices.iter().filter(|d| d.is_gpu).peekable();
+    gpus.peek()?;
+    let mut first = None;
+    for d in gpus {
+        if !d.integrated {
+            return None;
+        }
+        first.get_or_insert(d);
+    }
+    first
+}
+
+/// 两边都测出来时谁快用谁，打平算集显（省下 CPU 给用户手上的活）。
+/// CPU 那次没测出来就用集显（等于原来的行为）；集显没测出来就用 CPU。
+fn igpu_wins(cpu_ms: Option<u128>, gpu_ms: Option<u128>) -> bool {
+    match (cpu_ms, gpu_ms) {
+        (Some(cpu), Some(gpu)) => gpu <= cpu,
+        (None, _) => true,
+        (Some(_), None) => false,
+    }
+}
+
+/// 「自动」在集显机器上的实测结果。按 (模型, 集显, 引擎版本) 记一次，之后直接用：
+/// 测一次要把模型在 CPU 和集显上各加载一遍，1.7B 约多花十几秒，不能每次启动都付。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct SpeedPick {
+    use_gpu: bool,
+    cpu_ms: Option<u64>,
+    gpu_ms: Option<u64>,
+}
+
+fn speed_pick_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("com.sayit.app")
+        .join("local-asr-speed.json")
+}
+
+fn speed_pick_key(model_id: &str, igpu_id: &str) -> String {
+    format!("{}|{}|{}", model_id, igpu_id, transcribe_cpp::version())
+}
+
+fn read_speed_picks() -> std::collections::HashMap<String, SpeedPick> {
+    std::fs::read_to_string(speed_pick_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_speed_pick(key: &str, pick: &SpeedPick) {
+    let mut picks = read_speed_picks();
+    picks.insert(key.to_string(), pick.clone());
+    let path = speed_pick_path();
+    let result = path
+        .parent()
+        .map(std::fs::create_dir_all)
+        .unwrap_or(Ok(()))
+        .and_then(|_| {
+            std::fs::write(&path, serde_json::to_string_pretty(&picks).unwrap_or_default())
+        });
+    if let Err(e) = result {
+        // 存不下只是下次再测一遍，不影响识别
+        log::warn!("Could not save the local ASR speed pick: {}", e);
+    }
+}
+
+/// 「自动」+ 只有集显：用记住的结果，没有就把 CPU 和集显各跑一遍同一段音频，谁快用谁。
+///
+/// 先测 CPU 再测集显：集显赢的话手里那份已经预热好，直接用；CPU 赢才需要再加载一次
+/// （CPU 没有 pipeline 编译，重载便宜）。两份不同时驻留，集显和 CPU 共用内存。
+/// 返回 (引擎, 架构名, 加载耗时, 预热耗时)，含义与 ensure_loaded 的日志一致。
+fn load_fastest_with_igpu(
+    model_id: &str,
+    path: &Path,
+    accelerator: &str,
+    gpu_device: &str,
+    igpu_id: &str,
+) -> Result<(Loaded, String, u128, u128), String> {
+    let cpu_options = ModelOptions { backend: Backend::Cpu, gpu_device: 0 };
+    let gpu_options = ModelOptions { backend: Backend::Auto, gpu_device: 0 };
+    let load_warm = |options: &ModelOptions| -> Result<(Loaded, String, u128, u128), String> {
+        let t0 = Instant::now();
+        let (mut entry, arch) = load_entry(model_id, path, accelerator, gpu_device, options)?;
+        let load_ms = t0.elapsed().as_millis();
+        let warmup_ms = warmup(&mut entry);
+        Ok((entry, arch, load_ms, warmup_ms))
+    };
+
+    let key = speed_pick_key(model_id, igpu_id);
+    if let Some(pick) = read_speed_picks().get(&key) {
+        log::info!(
+            "[asr-speed] auto backend uses the remembered pick use_gpu={} cpu_ms={:?} gpu_ms={:?} model={}",
+            pick.use_gpu,
+            pick.cpu_ms,
+            pick.gpu_ms,
+            model_id
+        );
+        return load_warm(if pick.use_gpu { &gpu_options } else { &cpu_options });
+    }
+
+    log::info!("[asr-speed] only an integrated GPU is present; timing CPU vs GPU once model={}", model_id);
+    let cpu_ms = match load_warm(&cpu_options) {
+        Ok((mut cpu, ..)) => timed_run(&mut cpu),
+        Err(e) => {
+            log::warn!("[asr-speed] loading on the CPU failed: {}", e);
+            None
+        }
+    };
+    let mut gpu = load_warm(&gpu_options);
+    let gpu_ms = match gpu {
+        // 「自动」没绑上 GPU（驱动问题等）：这份其实就是 CPU，没得比
+        Ok((ref entry, ..)) if entry.backend.to_lowercase().contains("cpu") => None,
+        Ok((ref mut entry, ..)) => timed_run(entry),
+        Err(ref e) => {
+            log::warn!("[asr-speed] loading on the integrated GPU failed: {}", e);
+            None
+        }
+    };
+    let use_gpu = igpu_wins(cpu_ms, gpu_ms) && gpu.is_ok();
     log::info!(
-        "GGUF ASR ready in {}ms (load {}ms + warmup {}ms): {} arch={} backend={} device={} langs={} max_audio_ms={} itn={} pnc={}",
-        start.elapsed().as_millis(),
-        load_ms,
-        warmup_ms,
-        model_id,
-        arch,
-        entry.backend,
-        entry.device.as_deref().unwrap_or("unknown"),
-        n_langs,
-        max_audio_ms,
-        supports_itn,
-        supports_pnc
+        "[asr-speed] measured cpu_ms={:?} gpu_ms={:?} -> {} model={}",
+        cpu_ms,
+        gpu_ms,
+        if use_gpu { "gpu" } else { "cpu" },
+        model_id
     );
+    // 两边都失败就别记，下次再测
+    if cpu_ms.is_some() || gpu_ms.is_some() {
+        save_speed_pick(
+            &key,
+            &SpeedPick {
+                use_gpu,
+                cpu_ms: cpu_ms.map(|v| v as u64),
+                gpu_ms: gpu_ms.map(|v| v as u64),
+            },
+        );
+    }
+    match gpu {
+        Ok(loaded) if use_gpu => Ok(loaded),
+        other => {
+            drop(other);
+            load_warm(&cpu_options)
+        }
+    }
+}
 
-    mark_loaded(&entry.backend, entry.device.as_deref());
-    *cache = Some(entry);
-    // 必须在释放 CACHE 锁之前刷新；否则空闲守护线程可能在这里插入并卸载
-    // 刚加载完成、马上要用于推理的模型。
-    touch_activity();
-    Ok(())
+/// 把整段内嵌音频跑一遍计时，给「集显 vs CPU」用。失败返回 None。
+/// 必须在 warmup 之后调：Vulkan 首次推理含 pipeline 编译，不预热就是在比编译速度。
+fn timed_run(entry: &mut Loaded) -> Option<u128> {
+    let pcm = warmup_pcm(usize::MAX);
+    if pcm.is_empty() {
+        return None;
+    }
+    let opts = run_options("auto", &entry.languages, entry.supports_itn, entry.supports_pnc);
+    let t0 = Instant::now();
+    match entry.session.run(&pcm, &opts) {
+        Ok(_) => Some(t0.elapsed().as_millis()),
+        Err(e) => {
+            log::warn!("[asr-speed] timing run failed backend={}: {}", entry.backend, e);
+            None
+        }
+    }
 }
 
 /// 一小段真实中文语音，编进二进制里专门用于预热（97 KB，就是 benchmark 用的那条）。
@@ -557,13 +851,7 @@ const WARMUP_SEC: usize = 2;
 /// 返回耗时（毫秒）。失败不算错误：预热只是优化，失败了顶多第一次慢一点。
 fn warmup(entry: &mut Loaded) -> u128 {
     let t0 = Instant::now();
-    let pcm: Vec<f32> = WARMUP_WAV
-        .get(44..) // 跳过 WAV header
-        .unwrap_or(&[])
-        .chunks_exact(2)
-        .take(WARMUP_SEC * 16000)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
-        .collect();
+    let pcm = warmup_pcm(WARMUP_SEC);
     if pcm.is_empty() {
         return 0;
     }
@@ -578,6 +866,17 @@ fn warmup(entry: &mut Loaded) -> u128 {
         log::warn!("Warm-up inference failed; functionality is unaffected, but the first run will be slower: {}", e);
     }
     t0.elapsed().as_millis()
+}
+
+/// 内嵌音频的前 `max_sec` 秒（16 kHz mono f32）。
+fn warmup_pcm(max_sec: usize) -> Vec<f32> {
+    WARMUP_WAV
+        .get(44..) // 跳过 WAV header
+        .unwrap_or(&[])
+        .chunks_exact(2)
+        .take(max_sec.saturating_mul(16000))
+        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+        .collect()
 }
 
 /// 把界面上的语种设置解析成**当前模型真正接受的那个串**。
@@ -642,12 +941,52 @@ fn transcribe_with_cache(
     samples: &[f32],
     sample_rate: usize,
     language: &str,
+    cancel: Option<&CancelToken>,
 ) -> Result<String, String> {
     let mut cache = CACHE.lock().map_err(|e| format!("Failed to acquire model cache lock: {}", e))?;
     let entry = cache.as_mut().ok_or("Model is not loaded")?;
     // 守卫会在所有成功/错误返回路径上、释放 CACHE 锁之前刷新最后活动时间。
     let _activity_guard = ActivityGuard;
     touch_activity();
+    if let Some(token) = cancel {
+        if token.is_cancelled() {
+            return Err(ABORTED.into());
+        }
+        entry.session.set_cancel_token(token);
+    }
+    let result = run_cached(entry, samples, sample_rate, language);
+    if cancel.is_some() {
+        entry.session.clear_cancel_token();
+        if cancel.is_some_and(|t| t.is_cancelled()) {
+            return Err(ABORTED.into());
+        }
+    }
+    result
+}
+
+/// 被 CancelToken 打断时的错误串。调用方按它判断「是被叫停的」，不当作识别失败。
+pub(crate) const ABORTED: &str = "Inference aborted";
+
+/// 这段音频里人声的范围，首尾只留 0.1 s。VAD 失败或没找到人声时原样返回整段。
+fn tight_speech_range(samples: &[f32], sample_rate: usize) -> Range<usize> {
+    match super::local_vad::detect_speech_for_cuts(samples, sample_rate) {
+        Ok(segments) => match (segments.first(), segments.last()) {
+            (Some(first), Some(last)) => first.start..last.end,
+            _ => 0..samples.len(),
+        },
+        Err(e) => {
+            log::warn!("Could not tighten the silence around speech: {}", e);
+            0..samples.len()
+        }
+    }
+}
+
+fn run_cached(
+    entry: &mut Loaded,
+    samples: &[f32],
+    sample_rate: usize,
+    language: &str,
+) -> Result<String, String> {
     let opts = run_options(
         language,
         &entry.languages,
@@ -686,15 +1025,23 @@ fn transcribe_with_cache(
     Ok(out)
 }
 
-/// 把分段识别出的一段文字接到结果后面。前一段没以标点收尾时补一个空格，
-/// 免得两段英文粘成一个词。超上限分段和 local_asr 按停顿切块共用这一份。
+/// 把分段识别出的一段文字接到结果后面。超上限分段、local_asr 按停顿切块、
+/// 流式字幕的定稿块共用这一份。
+///
+/// 切口两边都是用空格分词的文字（英文等）才补空格，免得两段英文粘成一个词；
+/// 有一边是汉字、假名或全角标点就直接接上。以前按「前一段有没有以标点收尾」判断，
+/// 中文块没以句号收尾时会在两个汉字之间插空格，英文句号后面反而不补空格。
+/// 判据和 DeepSeek 切段拼接（asr_deepseek::join_chunk_texts）是同一个。
 pub(crate) fn append_segment_text(out: &mut String, text: &str) {
     let t = text.trim();
     if t.is_empty() {
         return;
     }
-    if !out.is_empty() && !out.ends_with(|c: char| "，。！？、,.!?".contains(c)) {
-        out.push(' ');
+    if let (Some(prev), Some(next)) = (out.chars().last(), t.chars().next()) {
+        use crate::providers::asr_deepseek::is_unspaced_script;
+        if !is_unspaced_script(prev) && !is_unspaced_script(next) {
+            out.push(' ');
+        }
     }
     out.push_str(t);
 }
@@ -800,9 +1147,113 @@ pub fn transcribe(
     samples: &[f32],
     sample_rate: usize,
 ) -> Result<String, String> {
+    let text = transcribe_cancellable(model_id, language, accelerator, gpu_device, samples, sample_rate, None)?;
+    restore_punctuation(model_id, language, accelerator, gpu_device, samples, sample_rate, text, None)
+}
+
+/// 少于这么多个字的话没标点很正常，不重试。
+const PUNCT_RETRY_MIN_CHARS: usize = 12;
+
+/// 只留文字本身：去掉标点和空格、统一小写，用来比较两次识别的内容。
+fn spoken_chars(text: &str) -> Vec<char> {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn has_punctuation(text: &str) -> bool {
+    text.chars().any(|c| "，。！？、；：,.!?;:".contains(c))
+}
+
+/// 重试的结果能不能用：有标点，而且说的还是同一段话。
+///
+/// 必须比内容：收紧静音之后标点回来了，但模型偶尔给出第一个句号就收工，后半段整个丢掉
+/// （实测一条 41 个字只剩 10 个）。丢字比没标点严重得多。
+fn accept_punctuated(original: &str, retry: &str) -> bool {
+    if !has_punctuation(retry) {
+        return false;
+    }
+    let (a, b) = (spoken_chars(original), spoken_chars(retry));
+    if b.len() * 10 < a.len() * 9 {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let replaced = diagonal + usize::from(x != y);
+            diagonal = row[j + 1];
+            row[j + 1] = replaced.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()] * 5 <= a.len()
+}
+
+/// 一段定稿的文字一个标点都没有时，收紧首尾静音再识别一次；内容对得上才换成新结果。
+///
+/// Fun-ASR Nano 的标点要么全有、要么全没有，而且对首尾静音很敏感。2026-12-22 用 17 条真实
+/// 录音对比：首尾各留 0.45 s（`local_vad` 的留白）9 条没标点，各留 0.1 s 剩 1 条，前面再垫
+/// 0.3 s 静音是 13 条。没有一律收紧：那样会有个别录音丢掉后半段（见 `accept_punctuated`），
+/// 所以原来的结果是底，重试只用来补标点。别的模型直接原样返回。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_punctuation(
+    model_id: &str,
+    language: &str,
+    accelerator: &str,
+    gpu_device: &str,
+    samples: &[f32],
+    sample_rate: usize,
+    text: String,
+    cancel: Option<&CancelToken>,
+) -> Result<String, String> {
+    if has_punctuation(&text) || spoken_chars(&text).len() < PUNCT_RETRY_MIN_CHARS {
+        return Ok(text);
+    }
+    let wanted = CACHE
+        .lock()
+        .map(|cache| cache.as_ref().is_some_and(|e| e.model_id == model_id && e.punct_retry))
+        .unwrap_or(false);
+    if !wanted {
+        return Ok(text);
+    }
+    let t0 = Instant::now();
+    let range = tight_speech_range(samples, sample_rate);
+    match transcribe_cancellable(model_id, language, accelerator, gpu_device, &samples[range], sample_rate, cancel) {
+        Ok(retry) => {
+            let adopted = accept_punctuated(&text, &retry);
+            // 只记字数，不记文字
+            log::info!(
+                "[punct-retry] adopted={} chars={} retry_chars={} elapsed={}ms",
+                adopted,
+                spoken_chars(&text).len(),
+                spoken_chars(&retry).len(),
+                t0.elapsed().as_millis()
+            );
+            Ok(if adopted { retry } else { text })
+        }
+        Err(e) if e == ABORTED => Err(e),
+        // 已经有一份能用的结果，重试失败不能把它也弄丢
+        Err(e) => {
+            log::warn!("[punct-retry] failed, keeping the first result: {}", e);
+            Ok(text)
+        }
+    }
+}
+
+/// 同 `transcribe`，但可以用 `cancel` 从别的线程打断正在跑的这一次。
+/// 打断后返回 `Err(ABORTED)`。只有支持 abort 回调的模型族会在中途停下，
+/// 其余的跑完这一次才返回，结果同样按 `ABORTED` 丢弃。
+pub fn transcribe_cancellable(
+    model_id: &str,
+    language: &str,
+    accelerator: &str,
+    gpu_device: &str,
+    samples: &[f32],
+    sample_rate: usize,
+    cancel: Option<&CancelToken>,
+) -> Result<String, String> {
     with_gpu_fallback(model_id, accelerator, gpu_device, |accel| {
         ensure_loaded(model_id, accel, gpu_device)?;
-        transcribe_with_cache(samples, sample_rate, language)
+        transcribe_with_cache(samples, sample_rate, language, cancel)
     })
 }
 
@@ -925,6 +1376,57 @@ mod tests {
 
     fn read_test_wav() -> Vec<f32> {
         read_wav("test_zh.wav")
+    }
+
+    #[test]
+    fn segment_texts_join_without_spaces_between_chinese() {
+        let join = |parts: &[&str]| {
+            let mut out = String::new();
+            for p in parts {
+                append_segment_text(&mut out, p);
+            }
+            out
+        };
+        // 中文块没以标点收尾：直接接上，不在汉字之间插空格
+        assert_eq!(join(&["语音输入法测试成功", "语音输入法"]), "语音输入法测试成功语音输入法");
+        assert_eq!(join(&["测试成功。", "下一句"]), "测试成功。下一句");
+        // 英文：两边都是用空格分词的文字才补空格，句号后面也补
+        assert_eq!(join(&["hello", "world"]), "hello world");
+        assert_eq!(join(&["First one.", "Second one."]), "First one. Second one.");
+        // 中英混排的切口：有一边是汉字就不补
+        assert_eq!(join(&["打开 SayIt", "然后说话"]), "打开 SayIt然后说话");
+        assert_eq!(join(&["", "  ", "单独一段 "]), "单独一段");
+    }
+
+    #[test]
+    fn punctuation_retry_is_adopted_only_for_the_same_words() {
+        let plain = "目前的更新日志上面还是有英文我看之前的都是没有英文的";
+        assert!(accept_punctuated(plain, "目前的更新日志上面还是有英文，我看之前的都是没有英文的。"));
+        // 个别字认得不一样可以接受
+        assert!(accept_punctuated(plain, "目前的更新日志上还是有英文，我看之前都是没有英文的。"));
+        // 给出第一个句号就收工、后半段丢了：不能用
+        assert!(!accept_punctuated(plain, "目前的更新日志上面还是有英文。"));
+        // 还是没标点，或者内容完全变了
+        assert!(!accept_punctuated(plain, plain));
+        assert!(!accept_punctuated(plain, "今天下午三点在会议室开会，请大家带上电脑和上周的那份报表。"));
+        assert!(!accept_punctuated(plain, ""));
+    }
+
+    #[test]
+    fn tight_speech_range_drops_long_silence_but_keeps_speech() {
+        let speech = read_test_wav();
+        let own = tight_speech_range(&speech, SR_U);
+        // 前后各垫 1 s 静音：收紧后的长度和原音频收紧后差不多，垫的静音没留下
+        let mut padded = vec![0.0f32; SR_U];
+        padded.extend_from_slice(&speech);
+        padded.extend(std::iter::repeat(0.0).take(SR_U));
+        let range = tight_speech_range(&padded, SR_U);
+        assert!(range.start + SR_U / 5 >= SR_U + own.start, "开头还留着长静音: {range:?}");
+        assert!(range.start <= SR_U + own.start + SR_U / 10, "切进了人声: {range:?}");
+        assert!(range.end <= SR_U + speech.len() + SR_U / 5, "结尾还留着长静音: {range:?}");
+        // 没有人声：原样返回，不能变成空音频
+        assert_eq!(tight_speech_range(&vec![0.0; SR_U], SR_U), 0..SR_U);
+        assert_eq!(tight_speech_range(&[], SR_U), 0..0);
     }
 
     /// 英文测试音频。纯英文模型（parakeet-unified-en）在中文音频上输出**空字符串**，
@@ -1266,6 +1768,7 @@ mod tests {
                 id: "PCI:0000:00:02.0".into(),
                 index: 0,
                 is_gpu: true,
+                integrated: true,
             },
             GgufDevice {
                 kind: "vulkan".into(),
@@ -1274,6 +1777,7 @@ mod tests {
                 id: "PCI:0000:01:00.0".into(),
                 index: 1,
                 is_gpu: true,
+                integrated: false,
             },
             GgufDevice {
                 kind: "cpu".into(),
@@ -1282,8 +1786,31 @@ mod tests {
                 id: "cpu:CPU".into(),
                 index: 2,
                 is_gpu: false,
+                integrated: false,
             },
         ]
+    }
+
+    /// 只有集显才实测；有独显、或者根本没有 GPU 时不测（独显照旧直接用，没 GPU 本来就是 CPU）。
+    #[test]
+    fn speed_test_only_runs_when_every_gpu_is_integrated() {
+        let all = fake_devices();
+        assert!(only_integrated_gpu(&all).is_none(), "有独显就不该测");
+
+        let igpu_only: Vec<GgufDevice> = all.iter().filter(|d| d.integrated || !d.is_gpu).cloned().collect();
+        assert_eq!(only_integrated_gpu(&igpu_only).map(|d| d.id.as_str()), Some("PCI:0000:00:02.0"));
+
+        let cpu_only: Vec<GgufDevice> = all.iter().filter(|d| !d.is_gpu).cloned().collect();
+        assert!(only_integrated_gpu(&cpu_only).is_none());
+    }
+
+    #[test]
+    fn faster_side_wins_and_failures_fall_back() {
+        assert!(igpu_wins(Some(900), Some(600)));
+        assert!(!igpu_wins(Some(600), Some(900)), "集显更慢就用 CPU（用户 2026-12 反馈 Arc 140T）");
+        assert!(igpu_wins(Some(700), Some(700)), "打平用集显，省 CPU");
+        assert!(!igpu_wins(Some(700), None), "集显没跑通就用 CPU");
+        assert!(igpu_wins(None, Some(700)));
     }
 
     /// 选第二张卡是这个功能的主用例（反馈里的原话：显卡 0 已经被别的模型占满，
@@ -1764,4 +2291,64 @@ mod tests {
         unload();
     }
 
+    /// CPU 线程数实测：同一进程里按不同 n_threads 建 session，各跑 7 次取中位数。
+    /// 用来核对 `cpu_threads()` 的取法在这台机器上是不是真的更快。
+    /// `SAYIT_TEST_MODELS_DIR=<目录> cargo test --release --bins bench_cpu_threads -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_cpu_threads() {
+        if let Ok(dir) = std::env::var("SAYIT_TEST_MODELS_DIR") {
+            crate::models::downloader::set_custom_models_dir(Some(dir.into()));
+        }
+        let id = std::env::var("SAYIT_TEST_MODEL").unwrap_or_else(|_| "sensevoice-small-gguf".into());
+        if !model_present(&id) {
+            eprintln!("skip: {id} 未下载");
+            return;
+        }
+        init_backends();
+        let base = read_test_wav();
+        let pcm: Vec<f32> = std::iter::repeat(base).take(3).flatten().collect();
+        let audio_sec = pcm.len() as f64 / SR_U as f64;
+        let model = Model::load_with(
+            &find_gguf(&model_dir(&id)).unwrap(),
+            &ModelOptions { backend: Backend::Cpu, gpu_device: 0 },
+        )
+        .expect("加载失败");
+        let chosen = cpu_threads();
+        let mut counts = vec![0, chosen, 2, 4, 6, 8];
+        counts.dedup();
+        for n in counts {
+            let mut s = model
+                .session_with(&SessionOptions { n_threads: n, ..Default::default() })
+                .expect("session 失败");
+            let opts = RunOptions { itn: Itn::On, ..Default::default() };
+            let _ = s.run(&pcm, &opts);
+            let mut ms: Vec<u128> = (0..7)
+                .map(|_| {
+                    let t = Instant::now();
+                    s.run(&pcm, &opts).expect("推理失败");
+                    t.elapsed().as_millis()
+                })
+                .collect();
+            ms.sort();
+            eprintln!(
+                "[threads] {id} n_threads={n}{} median={}ms rtf={:.3} min={} max={}",
+                if n == chosen { " (chosen)" } else { "" },
+                ms[3],
+                ms[3] as f64 / 1000.0 / audio_sec,
+                ms[0],
+                ms[6]
+            );
+        }
+    }
+
+    #[test]
+    fn top_efficiency_class_counts_performance_cores() {
+        // 混合架构：6 个性能核（等级 1）+ 8 个能效核（等级 0）
+        let hybrid: Vec<u8> = [1u8; 6].into_iter().chain([0u8; 8]).collect();
+        assert_eq!(count_top_class(&hybrid), Some(6));
+        // 非混合：所有核同一档
+        assert_eq!(count_top_class(&[0u8; 8]), Some(8));
+        assert_eq!(count_top_class(&[]), None);
+    }
 }

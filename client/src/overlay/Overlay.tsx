@@ -2,7 +2,7 @@ import * as bridge from '../services/bridge'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { AlertCircle, Copy, MicVocal, Sparkles, X } from 'lucide-react'
 import { SuccessCheck } from '@/components/ui/success-check'
-import { isLocale, setLocale } from '@/i18n'
+import { isLocale, setLocale, type TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import { addRuntimeEvent } from '../services/debugLog'
 import { formatRecordingTimer } from '../services/recorder/types'
@@ -19,6 +19,8 @@ import {
   type OverlayWaveTheme,
 } from '@/lib/overlayWaveColors'
 import { prefersReducedMotion, usePillMorph } from './pillMorph'
+import { CAPTION_FADE_OUT_MS, CaptionBubble } from './CaptionBubble'
+import { useLingeringCaption } from './smoothCaption'
 
 /**
  * `blank` 什么都不渲染，只在**隐藏窗口之前**用一下。
@@ -61,6 +63,10 @@ interface OverlayPayload {
   barCount?: number
   fallbackText?: string
   fallbackReason?: string
+  /** insert_unconfirmed 时目标程序的进程名，用于「已写入，不再提示」；其他情况是空串 */
+  fallbackProcess?: string
+  /** 同一程序里用户已经连续几次直接关掉卡片：把「已写入，不再提示」做显眼 */
+  fallbackNudge?: boolean
   failureTitle?: string
   failureDetail?: string
   failureRecovery?: FailureRecovery
@@ -102,6 +108,13 @@ const DEFAULT_BAR_COUNT = 24
 const IDLE_BARS = Array(DEFAULT_BAR_COUNT).fill(3)
 
 
+const SELECTION_HINTS: Record<string, TranslationKey> = {
+  selection_failed: 'overlay.selectionFailedHint',
+  selection_unreadable: 'overlay.selectionUnreadableHint',
+  selection_moved: 'overlay.selectionMovedHint',
+  selection_has_objects: 'overlay.selectionHasObjectsHint',
+}
+
 export default function Overlay() {
   const t = useT()
   // 初始 blank 而不是 waiting：这个页面会被**预热**（提前建好 WebView 并保持隐藏），
@@ -123,6 +136,8 @@ export default function Overlay() {
   const [failureRecovery, setFailureRecovery] = useState<FailureRecovery>('unknown')
   const [cardToken, setCardToken] = useState(0)
   const [fallbackReason, setFallbackReason] = useState('')
+  const [fallbackProcess, setFallbackProcess] = useState('')
+  const [fallbackNudge, setFallbackNudge] = useState(false)
   const [thinkingNote, setThinkingNote] = useState<ThinkingNote | null>(null)
   const [answerQuestion, setAnswerQuestion] = useState('')
   const [answerText, setAnswerText] = useState('')
@@ -281,6 +296,8 @@ export default function Overlay() {
       }
       if (typeof payload.answerNote === 'string') setAnswerNote(payload.answerNote)
       if (typeof payload.fallbackReason === 'string') setFallbackReason(payload.fallbackReason)
+      if (typeof payload.fallbackProcess === 'string') setFallbackProcess(payload.fallbackProcess)
+      if (typeof payload.fallbackNudge === 'boolean') setFallbackNudge(payload.fallbackNudge)
       if (typeof payload.cardToken === 'number') setCardToken(payload.cardToken)
       if (typeof payload.failureTitle === 'string') setFailureTitle(payload.failureTitle)
       if (typeof payload.failureDetail === 'string') setFailureDetail(payload.failureDetail)
@@ -439,8 +456,13 @@ export default function Overlay() {
     pillContentKey ?? pillMorphKey,
   )
   const visuallyListening = state === 'listening' && recordingVisualPhase === 'listening'
-  const showStreamingBubble = visuallyListening && (streamingOn || streamingText.trim().length > 0)
-  const hasStreamingText = streamingText.trim().length > 0
+  const captionLive = visuallyListening && (streamingOn || streamingText.trim().length > 0)
+  const { mounted: showStreamingBubble, text: captionSource } = useLingeringCaption(
+    captionLive,
+    streamingText,
+    state === 'thinking' || state === 'toast' || state === 'error',
+    CAPTION_FADE_OUT_MS,
+  )
   const showMicSourceHint = Boolean(
     micSourceMode
     && micSourceLabel.trim()
@@ -567,6 +589,23 @@ export default function Overlay() {
   const handleDismissCard = () => { dismissCard('user_closed') }
 
   /**
+   * 「以后直接写入」：文字已经插进去了（用户看到了才会点），把这个程序记进名单，
+   * 以后判据在它那里落空时直接插、不再弹卡片。名单由 Rust 存库并同步给判据。
+   * 失败就留着卡片，用户照样能复制或关掉。
+   */
+  const handleAllowDirectInsert = async () => {
+    const process = fallbackProcess
+    if (!process) return
+    try {
+      await bridge.addDirectInsertApp(process)
+      addRuntimeEvent('info', 'overlay', 'Direct insert allowed for app', { process })
+      dismissCard('allow_direct_insert')
+    } catch (error) {
+      addRuntimeEvent('error', 'overlay', 'Failed to allow direct insert', { process, error: String(error) })
+    }
+  }
+
+  /**
    * 复制答案。与结果卡的复制不同，**复制完不收起卡片**：结果卡复制完文字就交付了，
    * 答案卡上用户可能还要接着读、或者点来源链接。
    */
@@ -621,16 +660,42 @@ export default function Overlay() {
                   ? t('overlay.copyFailedHint')
                   : fallbackReason === 'insertion_timeout'
                     ? t('overlay.insertionTimeoutHint')
-                    // 语音翻译没完成：卡片上是没翻译的原文，必须说清楚，否则会被当成译文发出去
-                    : fallbackReason === 'translate_no_ai'
-                      ? t('overlay.translateNoAiHint')
-                      : fallbackReason === 'translate_failed'
-                        ? t('overlay.translateFailedHint')
-                        // mac 上卡片的复制键是 ⌘C（Rust 侧 keyboard/macos.rs 的 only_command_is_down）
-                        : t(IS_MAC ? 'overlay.fallbackHintMac' : 'overlay.fallbackHint')}
+                    // 已经插过了、只是拿不准：不能说「不支持直接写入」，否则用户会再粘一遍
+                    : fallbackReason === 'insert_unconfirmed' || fallbackReason === 'paste_unconfirmed'
+                      ? t('overlay.mayBeInsertedHint')
+                      // 语音翻译没完成：卡片上是没翻译的原文，必须说清楚，否则会被当成译文发出去
+                      : fallbackReason === 'translate_no_ai'
+                        ? t('overlay.translateNoAiHint')
+                        : fallbackReason === 'translate_failed'
+                          ? t('overlay.translateFailedHint')
+                          // 选中文字后的指令没有直接替换（RecorderOrchestrator.selectionHoldReason）：说清原文没动、为什么
+                          : SELECTION_HINTS[fallbackReason]
+                          ? t(SELECTION_HINTS[fallbackReason], { key: IS_MAC ? '⌘C' : 'Ctrl + C' })
+                          // 其余（含 target_elevated：目标是管理员进程、按键被丢了）用通用说法。
+                          // 不在卡片上提「以管理员身份运行 SayIt」：SayIt 本身不需要管理员权限，
+                          // 这句话会把用户引去提权（用户 2026-12 定）。
+                          // mac 上卡片的复制键是 ⌘C（Rust 侧 keyboard/macos.rs 的 only_command_is_down）
+                          : t(IS_MAC ? 'overlay.fallbackHintMac' : 'overlay.fallbackHint')}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              {/* 只在「判据没信号、照样插了」时出现：放在标题行里，不加高卡片
+                  （窗口高度是固定的，加一行会从顶部被裁掉，见 pitfalls 30）。 */}
+              {fallbackReason === 'insert_unconfirmed' && fallbackProcess && (
+                <button
+                  type="button"
+                  onClick={() => { void handleAllowDirectInsert() }}
+                  title={t('overlay.alwaysInsertTitle', { app: fallbackProcess })}
+                  // 平时和关闭按钮一样低调；用户连续几次直接关掉卡片后改成醒目的样式，
+                  // 提醒他这里的文字其实都写进去了（只提醒，不替他决定，见 insertCardNudge.ts）
+                  className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-xs transition-colors ${fallbackNudge
+                    ? 'border-sky-400/50 bg-sky-500/25 font-medium text-white hover:bg-sky-500/35'
+                    : 'border-white/10 bg-white/5 text-white/80 hover:bg-white/15 hover:text-white'
+                    }`}
+                >
+                  {t('overlay.alwaysInsert')}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => { void handleCopyFallback('button') }}
@@ -656,7 +721,7 @@ export default function Overlay() {
             </div>
           </div>
           <div className="mt-4 flex-1 overflow-hidden rounded-lg px-3 py-3" style={{ background: 'var(--overlay-surface)' }}>
-            <p className="max-h-[108px] overflow-auto pr-1 text-sm leading-6 select-text">
+            <p className="max-h-24 overflow-auto pr-1 text-sm leading-6 select-text">
               {fallbackText || t('overlay.noText')}
             </p>
           </div>
@@ -856,51 +921,7 @@ export default function Overlay() {
               )}
             </div>
           )}
-          {showStreamingBubble && (
-            <div
-              className="pointer-events-none relative flex max-w-[440px] flex-col rounded-2xl border px-4 py-2.5"
-              style={{
-                background: 'var(--overlay-bg)',
-                color: 'var(--overlay-text)',
-                borderColor: 'var(--overlay-border)',
-              }}
-            >
-              <span
-                className="mb-1 text-[10px] font-medium tracking-[0.18em]"
-                style={{ color: 'var(--overlay-text-muted)' }}
-              >
-                {t('overlay.liveCaption')}
-              </span>
-              {/* 内容驱动尺寸：小默认，随文字增行慢慢变大，超过 3 行才滚动，只显示最新内容 */}
-              <div
-                className="flex max-h-[72px] flex-col justify-end overflow-hidden text-left text-sm leading-6"
-                style={{ color: hasStreamingText ? 'var(--overlay-text)' : 'var(--overlay-text-dim)' }}
-              >
-                <div>
-                  {hasStreamingText ? streamingText : t('overlay.listening')}
-                  {hasStreamingText && (
-                    <span
-                      className="ml-0.5 inline-block h-[1.05em] w-[2px] rounded-full align-middle"
-                      style={{
-                        backgroundColor: 'var(--overlay-text)',
-                        animation: 'caret-blink 1.1s ease-in-out infinite',
-                      }}
-                    />
-                  )}
-                </div>
-              </div>
-              {/* 底部朝下尖角：提示文字来自下方的录音胶囊 */}
-              <span
-                className="absolute left-1/2 h-0 w-0 -translate-x-1/2"
-                style={{
-                  bottom: '-7px',
-                  borderLeft: '7px solid transparent',
-                  borderRight: '7px solid transparent',
-                  borderTop: '7px solid var(--overlay-bg)',
-                }}
-              />
-            </div>
-          )}
+          {showStreamingBubble && <CaptionBubble live={captionLive} text={captionSource} />}
           {/* 胶囊：窗口宽度按波形条数固定，所以这里必须禁止换行 —— 否则文字一多
               （如「剩余 28s」+「请靠近麦克风」同时出现）就会折成两行，把圆角撑破。
               超出时让**波形**让位（见下方 bars 容器的 min-w-0 + overflow-hidden），

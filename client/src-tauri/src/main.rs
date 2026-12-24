@@ -207,6 +207,34 @@ fn prepare_main_window(app: &tauri::AppHandle, main_window: &tauri::WebviewWindo
         let _ = main_window.set_icon(icon);
     }
 
+    // macOS：关掉 WKWebView 的窗口遮挡检测（issue #106）。
+    // 主窗被别的应用完全挡住时，WebKit 把页面当成「不可见」，getUserMedia 会一直挂起，
+    // 直到主窗重新露出来才拿到麦克风：SayIt 在后台时热键能弹出悬浮窗却不录音，
+    // 录音没真正开始前再按热键也停不下来。录音、连接都跑在主窗页面里，所以它必须
+    // 始终按「可见」处理（对应 Windows 的 --disable-backgrounding-occluded-windows）。
+    // backgroundThrottling 只管 JS 节流，管不到这个。私有 API，先 respondsToSelector 判断。
+    #[cfg(target_os = "macos")]
+    {
+        let _ = main_window.with_webview(|webview| unsafe {
+            use objc2::runtime::{AnyObject, Sel};
+            use objc2::{msg_send, sel};
+            let wk = webview.inner() as *mut AnyObject;
+            if wk.is_null() {
+                return;
+            }
+            let selector: Sel = sel!(_setWindowOcclusionDetectionEnabled:);
+            let supported: bool = msg_send![wk, respondsToSelector: selector];
+            if supported {
+                let _: () = msg_send![wk, _setWindowOcclusionDetectionEnabled: false];
+                commands::system::write_log_line("[main-webview] window occlusion detection disabled");
+            } else {
+                commands::system::write_log_line(
+                    "[main-webview] _setWindowOcclusionDetectionEnabled unavailable; mic may stall while occluded",
+                );
+            }
+        });
+    }
+
     // 麦克风/摄像头权限：--auto-accept-camera-and-microphone-capture 只放行采集，
     // 不会把权限置为持久 granted，导致新版 WebView2 隐藏 enumerateDevices 的设备名与
     // deviceId（设置里麦克风列表只剩一个通用项）。挂 PermissionRequested 显式 Allow，
@@ -431,6 +459,7 @@ fn recreate_main_window(app: &tauri::AppHandle, launched_minimized: bool) {
             prepare_main_window(app, &window);
             if launched_minimized {
                 window::set_main_window_memory_low(&window, true);
+                window::set_main_window_parked(window.as_ref().window(), true);
             } else {
                 window::show_main_window(&window);
             }
@@ -590,14 +619,29 @@ fn main() {
     // Clean up expired log files on startup
     cleanup_expired_logs(&storage);
 
-    // 「按住说话」0.2.6 下线时启动会把存量值清成空串，现在恢复为独立快捷键：照常读用户的设置，
-    // 空串 = 不监听（默认值也是空串，见 defaults::SHORTCUT_PTT）。
+    // 独立的「按住说话」键 0.2.8 起并入免提键（按住免提键说话、松开即停，见 issue #110）：
+    // 存量值一律清掉，运行时也不再读它，见 defaults::SHORTCUT_PTT。不清的话诊断报告、配置导出里
+    // 还挂着一个界面上看不见、改不了的键；导入旧配置也会把它带回来。
     let ptt_setting_val = storage.get("shortcutPTT", None);
-    let ptt_str = ptt_setting_val.as_str().unwrap_or(defaults::SHORTCUT_PTT).to_string();
+    if ptt_setting_val.as_str().is_some_and(|s| !s.is_empty()) {
+        match storage.set("shortcutPTT", &serde_json::json!("")) {
+            Ok(()) => log::info!("Push-to-talk merged into hands-free: cleared stored shortcut {:?}", ptt_setting_val),
+            Err(e) => log::warn!("Push-to-talk merged into hands-free: could not clear stored shortcut: {}", e),
+        }
+    }
+    let ptt_str = defaults::SHORTCUT_PTT.to_string();
     let hf_setting_val = storage.get("shortcutHandsFree", None);
     let hf_str = hf_setting_val.as_str().unwrap_or(defaults::SHORTCUT_HANDS_FREE).to_string();
+    // 「AI 整理快捷键」0.2.8 起去掉了（用户 2026-12 定：标题栏和托盘里都有 AI 整理开关，用不着再占一个键）。
+    // 和上面的按住说话键同样处理：存量值清掉、运行时不再读，否则会留下一个界面上看不见、却仍然生效的键。
     let ai_toggle_setting_val = storage.get("shortcutToggleAi", None);
-    let ai_toggle_str = ai_toggle_setting_val.as_str().unwrap_or(defaults::SHORTCUT_TOGGLE_AI).to_string();
+    if ai_toggle_setting_val.as_str().is_some_and(|s| !s.is_empty()) {
+        match storage.set("shortcutToggleAi", &serde_json::json!("")) {
+            Ok(()) => log::info!("AI cleanup shortcut removed: cleared stored shortcut {:?}", ai_toggle_setting_val),
+            Err(e) => log::warn!("AI cleanup shortcut removed: could not clear stored shortcut: {}", e),
+        }
+    }
+    let ai_toggle_str = defaults::SHORTCUT_TOGGLE_AI.to_string();
     log::info!("PTT setting from DB: raw={:?} parsed={:?}", ptt_setting_val, ptt_str);
     log::info!("HF setting from DB: raw={:?} parsed={:?}", hf_setting_val, hf_str);
 
@@ -663,6 +707,9 @@ fn main() {
         .as_u64()
         .unwrap_or(0);
     models::gguf_asr::spawn_idle_unloader(idle_minutes);
+
+    // 判据从进程内读用户名单，必须在第一次录音之前就位
+    commands::paste::load_direct_insert_apps(&storage);
 
     let window_state = WindowState::new();
     let keyboard_hook = KeyboardHookManager::new();
@@ -732,6 +779,11 @@ fn main() {
         .manage(keyboard_hook)
         .manage(context_detector)
         .manage(commands::update_notification::UpdateNotificationState::default())
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                commands::native_capture::close_all_for_page_reload();
+            }
+        })
         .setup(move |app| {
             // macOS：登录时要不要启动只由「登录时自动启动」决定，不让系统的「重新登录时重新打开窗口」
             // 把 SayIt 当普通应用不带参数地拉起来（那样主窗口会在登录后弹出来，见 appkit.rs）。
@@ -802,6 +854,8 @@ fn main() {
                 } else {
                     log::info!("Launched with --minimized, staying hidden in tray");
                     window::set_main_window_memory_low(&main_window, true);
+                    // macOS：窗口不能真的不在屏幕上，否则后台录音拿不到麦克风（见 set_main_window_parked）
+                    window::set_main_window_parked(main_window.as_ref().window(), true);
                     // macOS：开机自启时只出现在菜单栏，不在 Dock 里占位
                     window::set_dock_icon_visible(app.handle(), false);
                 }
@@ -934,6 +988,8 @@ fn main() {
             commands::paste::get_recording_context,
             commands::paste::get_active_app_context,
             commands::paste::copy_text,
+        commands::paste::add_direct_insert_app,
+        commands::paste::set_direct_insert_apps,
             // System
             commands::system::get_client_runtime_info,
             commands::system::get_system_ui_language,
@@ -964,11 +1020,18 @@ fn main() {
             commands::audio::stop_native_capture,
             commands::audio::audio_file_exists,
             commands::audio::delete_audio_file,
+            commands::audio::recording_usage,
+            commands::audio::clear_recordings,
             // Audio output mute (录音期间静音系统输出，防回采)
             commands::audio_mute::mute_system_output,
             commands::audio_mute::restore_system_output,
             commands::audio_mute::get_mic_mute_state,
             commands::audio_mute::list_capture_endpoints,
+            // macOS 原生录音（WKWebView 隐藏时 getUserMedia 会被挂起，见 native_capture.rs）
+            commands::native_capture::native_capture_list_devices,
+            commands::native_capture::native_capture_start,
+            commands::native_capture::native_capture_stop,
+            commands::native_capture::native_capture_ack,
             // Permissions（macOS 的辅助功能 / 麦克风授权状态与引导）
             commands::permissions::get_platform_permissions,
             commands::permissions::request_accessibility_permission,
@@ -989,6 +1052,7 @@ fn main() {
             commands::shortcuts::end_shortcut_capture,
             // Export
             commands::export::save_text_export,
+            commands::export::save_image_export,
             commands::export::save_export_bundle,
             commands::export::save_full_export,
             // Backup / Restore (配置与全部数据的导入导出)
@@ -1070,6 +1134,10 @@ fn main() {
             models::local_asr::local_transcribe,
             models::local_asr::local_transcribe_raw,
             models::local_asr::preload_local_model,
+            models::local_stream::local_stream_open,
+            models::local_stream::local_stream_feed,
+            models::local_stream::local_stream_finish,
+            models::local_stream::local_stream_cancel,
             models::local_asr::unload_local_model,
             models::local_asr::set_local_model_idle_unload,
             models::local_asr::legacy_models_reclaimed_bytes,

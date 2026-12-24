@@ -18,9 +18,9 @@ Free, open-source voice typing for Windows and macOS, and an alternative to Wisp
 
 <div align="center">
 
-<img src="docs/images/readme/demo-en.gif" width="820" alt="SayIt in action: pressing the shortcut, speaking, and the cleaned-up text appearing at the cursor">
+<img src="docs/images/readme/hero-en.webp" alt="Dictating requests into Claude Code, Codex, Kiro and Amazon Quick: the overlay shows live captions of what was said, then the cleaned-up text appears in the input box">
 
-*Trigger the shortcut, speak, and the cleaned-up text is typed in at your cursor — no window switching.*
+*Speak into Claude Code, Codex, Kiro or any other app. Filler words and corrections are cleaned up, and the text lands at your cursor.*
 
 </div>
 
@@ -29,17 +29,46 @@ Free, open-source voice typing for Windows and macOS, and an alternative to Wisp
 Typing is often the slowest part of working with AI. SayIt turns speech into text you can use immediately, while keeping the important choices in your hands:
 
 - **Voice typing anywhere** — dictate into editors, chat apps, browsers, and other apps on Windows and macOS.
-- **Editable AI cleanup** — remove filler words, repair recognition errors, format ideas, or keep a faithful transcript. Every prompt is yours to change.
-- **Context-aware writing** (off by default) — reads the text around your cursor so new dictation matches its tone and terminology. Select text first and your speech becomes an editing instruction—translate, tighten, rewrite, or ask a question—replacing the selection directly. Selection edits use your current AI model by default; choose a separate saved model in AI cleanup → Context awareness. Password fields are skipped.
-- **Hands-free or push-to-talk** — press once to start and again to stop, or hold a key while you talk. Each has its own shortcut.
-- **Flexible speech recognition** — use a cloud ASR provider, run a local GGUF model on your own GPU, connect to the public trial server, or host your own backend. Cloud providers that accept it can be pinned to one recognition language.
+- **Editable AI cleanup** — remove filler words, repair recognition errors, format ideas, or keep a faithful transcript. Every prompt is yours to change, and for a new preset you can describe what you want in a sentence and let AI write the prompt.
+- **Context-aware writing** (off by default) — reads the text around your cursor so new dictation matches its tone and terminology. Select text first and your speech becomes an editing instruction—translate, tighten, rewrite, or ask a question—replacing the selection directly. Selection edits use your current AI model by default; choose a separate saved model under AI cleanup → Advanced → Context awareness. Password fields are skipped.
+- **Tap or hold, one key** — tap once to start and again to stop, or hold the same key while you talk and let go to stop.
+- **Flexible speech recognition** — use a cloud ASR provider, run a local GGUF model on your own GPU, connect to the public trial server, or host your own backend. Cloud providers that accept it can be pinned to one recognition language, and Chinese output can be kept in Simplified or Traditional characters.
 - **English and Chinese interface** — the UI follows your system language and can be switched at any time.
-- **Hotwords and per-app rules** — improve names and technical terms, then change cleanup behavior automatically for different apps.
+- **Hotwords and per-app rules** — improve names and technical terms, then change cleanup behavior automatically for different apps. More than twenty common apps come set up: chat apps read like a chat, Outlook like an email, AI tools get a clear list of requirements.
+- **Template market** — add a cleanup preset someone else wrote with one click, and share your own once it passes review.
 - **Voice translate** — give it a shortcut, speak, and the translation is typed at your cursor. More than fifty target languages.
 - **Ask anything** — ask a question by voice and read the answer in a card at the bottom of the screen, without touching your document. Models such as DeepSeek can search the web.
-- **Overlay feedback** — a small waveform overlay shows recording state and elapsed time, with optional live captions while you speak.
+- **Overlay feedback** — a small waveform overlay shows recording state and elapsed time, with optional live captions while you speak. Captions work with every local model and with the cloud models that support real-time recognition.
 - **Transparent data flow** — the app shows which mode is active and where audio and text are processed.
-- **Local history and diagnostics** — review recordings, re-transcribe them, and collect useful troubleshooting details without guesswork.
+- **Local history and diagnostics** — search past dictations, play recordings, and re-transcribe them. See how much space recordings take and clear them in one go, or download a diagnostics package when something goes wrong.
+
+## See it in action
+
+<div align="center">
+
+<img src="docs/images/readme/race-en.webp" alt="The same request typed key by key on the left and spoken with two presses of Right Alt on the right: 84 seconds against 25">
+
+*The same request: 84 seconds to type, 25 to say, and the spoken version comes out organized.*
+
+<br>
+
+<img src="docs/images/readme/rules-en.webp" alt="One spoken sentence written as a casual chat reply in WhatsApp and as a structured request in Codex, then as a Teams reply and an Outlook email">
+
+*Per-app styles: say it once, and it reads like a chat in WhatsApp, an email in Outlook, and a clear list of requirements in Codex.*
+
+<br>
+
+<img src="docs/images/readme/context-en.webp" alt="Context awareness: selected text is translated or tightened by a spoken instruction, and with nothing selected the next list item is written from the names above">
+
+*Context awareness (off by default): select text and say what to do with it, or continue a list and SayIt picks up the names and numbering.*
+
+<br>
+
+<img src="docs/images/readme/market-en.webp" alt="Template market: a shared preset is added to My presets with one click, then one of your own is shared, reviewed and listed">
+
+*Template market: add a preset with one click, or share your own.*
+
+</div>
 
 ## Choose how it runs
 
@@ -55,37 +84,37 @@ Local recognition ships seven GGUF models, with GPU acceleration when available:
 
 <div align="center">
 
-<img src="docs/images/readme/home-en.png" width="760" alt="SayIt home screen showing dictation stats and a feedback box">
+<img src="docs/images/readme/home-en.png" alt="SayIt home screen showing dictation stats and a feedback box">
 
 *Home — dictation stats, the active shortcut, and a feedback box that carries your last transcript.*
 
 <br>
 
-<img src="docs/images/readme/voice-engine-en.png" width="760" alt="Voice engine settings with Local, Cloud API, and Server mode cards above the model list">
+<img src="docs/images/readme/voice-engine-en.png" alt="Voice engine in Local mode: the three mode cards above the downloaded recognition models, each with speed and accuracy ratings">
 
-*Voice engine — choose Local, Cloud API, or Server mode, then download and switch recognition models. Detected GPUs are used automatically.*
+*Voice engine — choose Local, Cloud API, or Server mode. In Local mode, download a model and click its card to use it. A detected GPU is used automatically.*
 
 <br>
 
-<img src="docs/images/readme/ai-cleanup-en.png" width="760" alt="AI cleanup settings showing built-in presets and per-app rules">
+<img src="docs/images/readme/ai-cleanup-en.png" alt="AI cleanup settings showing built-in presets and per-app rules">
 
 *AI cleanup — every built-in preset is editable, and per-app rules can switch presets based on the app you are typing into.*
 
 <br>
 
-<img src="docs/images/readme/ai-providers-en.png" width="760" alt="AI providers grid with measured response times on each model card">
+<img src="docs/images/readme/ai-providers-en.png" alt="AI providers grid with measured response times on each model card">
 
 *AI providers — bring your own keys, add any OpenAI-compatible endpoint, and test round-trip latency on every card.*
 
 <br>
 
-<img src="docs/images/readme/history-en.png" width="760" alt="History list with search, raw ASR text, timings, and playback controls">
+<img src="docs/images/readme/history-en.png" alt="History list with search, raw ASR text, timings, and playback controls">
 
 *History — searchable local records. Expand one to see the raw ASR text, timings, audio playback, and re-transcribe.*
 
 <br>
 
-<img src="docs/images/readme/appearance-en.png" width="760" alt="Appearance settings with app themes, waveform themes, overlay width, and a live overlay preview">
+<img src="docs/images/readme/appearance-en.png" alt="Appearance settings with app themes, waveform themes, overlay width, and a live overlay preview">
 
 *Appearance — three app themes, waveform styles, overlay width, and live captions with a preview of the overlay.*
 
@@ -94,10 +123,10 @@ Local recognition ships seven GGUF models, with GPU acceleration when available:
 ## Get started
 
 1. Download the latest release: `SayIt_<version>_x64-setup.exe` for Windows 10 and 11, or `SayIt_<version>_arm64.dmg` for Macs with Apple silicon on macOS 14 or later.
-2. Open SayIt and choose a voice engine. The default public server is enough for a quick trial.
-3. Press the configured shortcut in any app and speak. You press once to start and again to finish; the default is Right Alt. If you prefer holding a key while you talk, set a push-to-talk key in Settings → Keyboard shortcuts.
+2. Open SayIt and follow the short guide. Speech recognition works right away through the public trial server. For AI cleanup, paste an API key from a provider such as DeepSeek when the guide asks, or skip it and add one later under AI providers.
+3. Press the configured shortcut in any app and speak. You press once to start and again to finish; the default is Right Alt. You can also hold the key while you talk and let go to finish.
 
-For regular use, choose Local mode or add your own cloud provider keys from the in-app settings. The provider console links are available beside each key field.
+For regular use, switch to Local mode or add your own cloud provider keys on the Voice engine page. A link to each provider's console sits next to its key field.
 
 ### First launch on a Mac
 
@@ -189,10 +218,10 @@ SayIt/
 ## FAQ
 
 **Is it free?**
-The app is free and open source, with no account. The default server mode uses the public trial server for speech recognition, also free. Server-side AI cleanup ends on November 30, 2026; for cleanup after that, add your own model under AI providers (DeepSeek, Qwen, OpenAI, Gemini, or a local Ollama) and turn on "Run AI cleanup locally" on the same page.
+The app is free and open source, with no account. The default server mode uses the public trial server for speech recognition, also free. The public server does recognition only. For AI cleanup, add your own model under AI providers (DeepSeek, Qwen, OpenAI, Gemini, or a local Ollama); SayIt then uses it automatically. Without one, the raw transcript is inserted.
 
 **Does it replace my keyboard or input method?**
-No. SayIt runs on a global shortcut alongside whatever keyboard or IME you already use. Press Right Alt (Right ⌘ on a Mac) once to start and again to finish, or set a push-to-talk key that records while you hold it.
+No. SayIt runs on a global shortcut alongside whatever keyboard or IME you already use. Press Right Alt (Right ⌘ on a Mac) once to start and again to finish, or hold it while you talk and let go to finish.
 
 **Does it work in Claude Code, Cursor, or a terminal?**
 Yes. Text is typed at the cursor, so IDEs, terminals, browsers, and chat apps all work. Dictating prompts to AI tools is the most common use.
@@ -208,16 +237,25 @@ Yes. Deploy the backend with Docker Compose on an NVIDIA GPU (16 GB+ VRAM recomm
 
 ## Community
 
-Follow the WeChat official account for release announcements, or scan the group code to talk things over with other users. Both are Chinese-language channels — for English, open a [GitHub issue](https://github.com/crosswk/SayIt/issues).
+Follow the author for SayIt news and videos. These are Chinese-language channels — for English, open a [GitHub issue](https://github.com/crosswk/SayIt/issues).
 
 <div align="center">
 
 <table>
 <tr>
-<td align="center"><img src="docs/images/readme/wechat-official-account.jpg" width="220" alt="SayIt WeChat official account QR code"><br>Official account</td>
-<td align="center"><img src="docs/images/readme/wechat-group.jpg" width="220" alt="QR code for the SayIt user feedback group on WeChat"><br>User group</td>
+<td align="center"><img src="docs/images/readme/qr-wechat.png" width="160" alt="QR code for the WeChat official account"><br><img src="docs/images/readme/brand-wechat.svg" height="18" align="absmiddle" alt=""> WeChat</td>
+<td align="center"><a href="https://space.bilibili.com/408773931"><img src="docs/images/readme/qr-bilibili.png" width="160" alt="QR code for the Bilibili channel"></a><br><img src="docs/images/readme/brand-bilibili.svg" height="18" align="absmiddle" alt=""> Bilibili</td>
+<td align="center"><a href="http://xhslink.com/m/AKvGPMtRLPZ"><img src="docs/images/readme/qr-xiaohongshu.png" width="160" alt="QR code for the Xiaohongshu (RedNote) account"></a><br><img src="docs/images/readme/brand-xiaohongshu.svg" height="16" align="absmiddle" alt=""> Xiaohongshu</td>
 </tr>
 </table>
+
+</div>
+
+Scan to join the user group on WeChat (also in Chinese):
+
+<div align="center">
+
+<img src="docs/images/readme/wechat-group.jpg" width="220" alt="QR code for the SayIt user group on WeChat">
 
 </div>
 

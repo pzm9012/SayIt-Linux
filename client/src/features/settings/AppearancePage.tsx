@@ -1,10 +1,10 @@
 // 外观设置页面 — 主题 + 悬浮窗样式 + 预览
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { open as shellOpen } from '@tauri-apps/plugin-shell'
-import { ExternalLink, Info } from 'lucide-react'
+import { AudioLines, ExternalLink, Info, Palette } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
-import { Card, CardContent } from '@/components/ui/card'
+import { SettingsGroup, SettingsPage, SettingsRow } from './SettingsLayout'
 import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/ui/segmented'
 import { themeList } from '@/themes'
@@ -24,6 +24,10 @@ import {
 import { CustomWaveEditor } from './CustomWaveEditor'
 import { type TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
+import { choiceCardClass, SelectedCheck } from '@/components/ui/choice-card'
+import { CAPTION_FADE_OUT_MS, CAPTION_MAX_WIDTH_PX, CaptionBubble } from '@/overlay/CaptionBubble'
+import { useLingeringCaption } from '@/overlay/smoothCaption'
+import { cn } from '@/lib/utils'
 
 const OVERLAY_OPTIONS: Array<{
   theme: Exclude<OverlayWaveTheme, 'custom'>
@@ -38,14 +42,44 @@ const OVERLAY_OPTIONS: Array<{
 /** 自定义配色连续拖动取色器时，写盘与刷新悬浮窗设置合并到停手之后。 */
 const CUSTOM_WAVE_SAVE_DELAY_MS = 250
 
-// 由长到短排列：从「最完整」往「最克制」读，比反过来更符合挑尺寸的直觉。
 const WIDTH_OPTIONS: Array<{ value: OverlayWidthPreset; labelKey: TranslationKey }> = [
-  { value: 'long', labelKey: 'appearance.width.long' },
-  { value: 'medium', labelKey: 'appearance.width.medium' },
   { value: 'short', labelKey: 'appearance.width.short' },
+  { value: 'medium', labelKey: 'appearance.width.medium' },
+  { value: 'long', labelKey: 'appearance.width.long' },
 ]
 
-function OverlayPreview({ theme, customWave, showDuration, barCount, streaming }: {
+/**
+ * 预览里的字幕：先「正在聆听」，再像真实识别那样一阵一阵地来字，说完淡出，循环。
+ * 只负责喂文字，怎么显示全在 CaptionBubble 里，和悬浮窗是同一份。
+ */
+function useCaptionDemo(enabled: boolean, fullText: string): { live: boolean; text: string } {
+  const [state, setState] = useState({ live: false, text: '' })
+  useEffect(() => {
+    if (!enabled) {
+      setState({ live: false, text: '' })
+      return
+    }
+    // 中文按字、英文按词切，每次来一小批；和真实识别的节奏接近
+    const units = fullText.includes(' ') ? fullText.match(/\S+\s*/g) ?? [] : [...fullText]
+    const batch = fullText.includes(' ') ? 3 : 6
+    let timer: ReturnType<typeof setTimeout>
+    const show = (count: number) => {
+      setState({ live: true, text: units.slice(0, count).join('') })
+      timer = count < units.length
+        ? setTimeout(() => show(Math.min(units.length, count + batch)), count === 0 ? 900 : 480)
+        : setTimeout(() => {
+          setState({ live: false, text: '' })
+          timer = setTimeout(() => show(0), 900)
+        }, 2200)
+    }
+    show(0)
+    return () => clearTimeout(timer)
+  }, [enabled, fullText])
+  return state
+}
+
+/** 「新功能」卡片的字幕演示也用它 */
+export function OverlayPreview({ theme, customWave, showDuration, barCount, streaming }: {
   theme: OverlayWaveTheme
   customWave: CustomWaveColors
   showDuration: boolean
@@ -56,29 +90,20 @@ function OverlayPreview({ theme, customWave, showDuration, barCount, streaming }
   const palette = useMemo(() => buildWavePalette(barCount, theme, customWave), [barCount, theme, customWave])
   const previewText = t('appearance.streamingPreviewText')
   const barRefs = useRef<Array<HTMLDivElement | null>>([])
-  const [typed, setTyped] = useState('')
-
-  // 流式预览：循环把示例文字一个字一个字打出来，模拟"边说边出字"的动态效果
-  useEffect(() => {
-    if (!streaming) {
-      setTyped('')
-      return
-    }
-    let i = 0
-    let timer: ReturnType<typeof setTimeout>
-    const step = () => {
-      if (i <= previewText.length) {
-        setTyped(previewText.slice(0, i))
-        i += 1
-        timer = setTimeout(step, 130)
-      } else {
-        // 打完停顿一下再从头循环
-        timer = setTimeout(() => { i = 0; step() }, 1600)
-      }
-    }
-    step()
-    return () => clearTimeout(timer)
-  }, [streaming, previewText])
+  const demo = useCaptionDemo(streaming, previewText)
+  const caption = useLingeringCaption(demo.live, demo.text, streaming, CAPTION_FADE_OUT_MS)
+  // 窗口窄时预览区放不下 440 宽的字幕框，按实际宽度收
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [captionMaxWidth, setCaptionMaxWidth] = useState(CAPTION_MAX_WIDTH_PX)
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const measure = () => setCaptionMaxWidth(Math.min(CAPTION_MAX_WIDTH_PX, Math.max(200, el.clientWidth - 24)))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     const heights = new Array(barCount).fill(3)
@@ -112,30 +137,14 @@ function OverlayPreview({ theme, customWave, showDuration, barCount, streaming }
   }, [barCount])
 
   return (
-    <div className="flex flex-col items-center gap-3">
-      {/* 流式实时字幕气泡（开启时显示，带打字动画） */}
-      {streaming && (
-        <div className="relative w-[260px] rounded-2xl border border-slate-600 bg-black px-3.5 py-2.5 shadow-[0_6px_16px_rgba(0,0,0,0.35)]">
-          <span className="mb-1 block text-[10px] font-medium tracking-[0.18em] text-slate-400">{t('appearance.streamingPreviewLabel')}</span>
-          {/* 内容驱动、底部对齐，和真实悬浮窗一致 */}
-          <div className="flex max-h-[40px] flex-col justify-end overflow-hidden text-left text-[13px] leading-5 text-slate-100">
-            <div>
-              {typed}
-              <span
-                className="ml-0.5 inline-block h-[1.05em] w-[2px] rounded-full align-middle"
-                style={{ backgroundColor: '#f1f5f9', animation: 'caret-blink 1.1s ease-in-out infinite' }}
-              />
-            </div>
-          </div>
-          {/* 朝下尖角，指向下方录音胶囊 */}
-          <span
-            className="absolute left-1/2 -translate-x-1/2"
-            style={{ bottom: '-7px', width: 0, height: 0, borderLeft: '7px solid transparent', borderRight: '7px solid transparent', borderTop: '7px solid #000' }}
-          />
-        </div>
-      )}
-      {/* 1:1 还原真实悬浮窗样式 */}
-      <div className="flex items-center rounded-full border border-slate-600 bg-black px-4 py-2 shadow-[0_6px_16px_rgba(0,0,0,0.35)]">
+    // 开着字幕时高度固定（两行字幕 + 胶囊）、内容贴底：和悬浮窗一样只往上长，胶囊和下面的设置不会跟着跳
+    <div ref={rootRef} className={cn('flex w-full flex-col items-center justify-end gap-2', streaming && 'h-[124px]')}>
+      {caption.mounted && <CaptionBubble live={demo.live} text={caption.text} maxWidth={captionMaxWidth} />}
+      {/* 颜色、边框、间距和 overlay/Overlay.tsx 的胶囊一致 */}
+      <div
+        className="flex min-h-[38px] items-center rounded-full border px-4 py-2"
+        style={{ background: 'var(--overlay-bg)', borderColor: 'var(--overlay-border)' }}
+      >
         <div className="flex items-center gap-[2px]" style={{ height: '20px' }}>
           {Array.from({ length: barCount }, (_, index) => {
             const color = palette[index]
@@ -163,7 +172,6 @@ function OverlayPreview({ theme, customWave, showDuration, barCount, streaming }
           </span>
         )}
       </div>
-      <span className="text-xs text-muted-foreground">{t('appearance.overlayPreview')}</span>
     </div>
   )
 }
@@ -288,139 +296,142 @@ export default function AppearancePage() {
     void setSetting('streamingDisplayEnabled', next)
   }
 
+  // 原来两张大卡片，第二张里塞着五样东西，行与行之间没有分隔、控件大小也不一（用户 2026-12 指出）。
+  // 现在和其它设置页同一套分组：主题是一组卡片；悬浮窗是一个面板，预览放最上面（先看到效果，再往下改），
+  // 下面一行一个设置。
+  const widthOptions = WIDTH_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))
   return (
-    <div className="mx-auto max-w-4xl p-8">
-      <h1 className="mb-6 text-2xl font-bold">{t('appearance.title')}</h1>
-
-      <div className="space-y-6">
-        <Card>
-          <CardContent className="p-6">
-            <h2 className="mb-4 text-lg font-semibold">{t('appearance.appTheme')}</h2>
-            {/* 按最小宽度自动分列：固定三列时，窗口拉到最窄（800）英文界面的「Light / Dark / Warm」会撑出卡片外 */}
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3">
-              {themeList.map((theme) => (
-                <button
-                  key={theme.id}
-                  type="button"
-                  aria-pressed={activeTheme === theme.id}
-                  onClick={() => void handleThemeChange(theme.id)}
-                  className={`flex items-center gap-3 rounded-lg border p-3 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${activeTheme === theme.id
-                    ? 'border-primary bg-primary/5'
-                    : 'border-border hover:bg-accent'
-                    }`}
-                >
-                  <div className="flex gap-1">
-                    {Object.values(theme.previewColors).map((color, i) => (
-                      <span
-                        key={i}
-                        className="h-5 w-5 rounded-full border border-border/50"
-                        style={{ backgroundColor: color }}
-                      />
-                    ))}
-                  </div>
-                  <span className="text-sm font-medium">{theme.name}</span>
-                </button>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-6">
-            <h2 className="mb-4 text-lg font-semibold">{t('appearance.overlayStyle')}</h2>
-
-            {/* 整块一起等值到位再显示。除了选择器，**悬浮窗预览**那颗胶囊的长度也跟着
-                overlayWidth 变（它有可见边框），只盖住选择器的话，仍会看到预览从「中」
-                的长度一下缩到「短」——那正是之前反复没修掉的那个「闪」。 */}
-            <div className="space-y-4" style={ready ? undefined : { visibility: 'hidden' }}>
-              <div>
-                <p className="mb-2 text-sm text-muted-foreground">{t('appearance.waveTheme')}</p>
-                {/* 四张卡：默认窗口宽度下排成一行；窗口拉窄到 lg 以下时两两一行，免得「黑底彩色」和色条挤在一起 */}
-                <div className="grid grid-cols-2 gap-2 lg:grid-cols-4" style={ready ? undefined : { visibility: 'hidden' }}>
-                  {themeCards.map((option) => (
-                    <button
-                      key={option.theme}
-                      type="button"
-                      aria-pressed={overlayWaveTheme === option.theme}
-                      onClick={() => void handleOverlayThemeChange(option.theme)}
-                      className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${animate ? 'transition-colors' : ''} ${overlayWaveTheme === option.theme
-                        ? 'border-primary bg-primary/5'
-                        : 'border-border hover:bg-accent'
-                        }`}
-                    >
-                      {/* 选中只靠边框和底色表示；原来的圆点和边框是同一个意思说了两遍 */}
-                      <span className={overlayWaveTheme === option.theme ? 'font-medium' : ''}>{t(option.labelKey)}</span>
-                      <span className="flex shrink-0 gap-0.5">
-                        {option.barColors.map((c, i) => (
-                          <span key={i} className="h-3 w-1 rounded-sm" style={{ backgroundColor: c }} />
-                        ))}
-                      </span>
-                    </button>
+    <SettingsPage title={t('appearance.title')}>
+      <SettingsGroup icon={Palette} title={t('appearance.appTheme')} bare>
+        {/* 按最小宽度自动分列：固定三列时，窗口拉到最窄（800）英文界面的「Light / Dark / Warm」会撑出卡片外 */}
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3">
+          {themeList.map((theme) => {
+            const active = activeTheme === theme.id
+            return (
+              <button
+                key={theme.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => void handleThemeChange(theme.id)}
+                className={choiceCardClass(active, 'flex items-center gap-3 px-3.5 py-3')}
+              >
+                <div className="flex -space-x-1">
+                  {Object.values(theme.previewColors).map((color, i) => (
+                    <span
+                      key={i}
+                      // 色块边上压一圈 10% 的细线：浅色主题有两颗白色块，没有这圈在白卡片上看不见
+                      className="h-5 w-5 rounded-full border-2 border-card outline outline-1 outline-foreground/10 [outline-offset:-3px]"
+                      style={{ backgroundColor: color }}
+                    />
                   ))}
                 </div>
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium">
+                  {active && <SelectedCheck />}
+                  {theme.name}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </SettingsGroup>
 
-                {overlayWaveTheme === 'custom' && (
-                  <CustomWaveEditor value={customWave} onChange={handleCustomWaveChange} animate={animate} />
-                )}
+      {/* 整块一起等值到位再显示。除了选择器，**悬浮窗预览**那颗胶囊的长度也跟着
+          overlayWidth 变（它有可见边框），只盖住选择器的话，仍会看到预览从「中」
+          的长度一下缩到「短」——那正是之前反复没修掉的那个「闪」。 */}
+      <div style={ready ? undefined : { visibility: 'hidden' }}>
+        <SettingsGroup icon={AudioLines} title={t('appearance.overlayStyle')}>
+          {/* 预览：放在一块浅色底上，像它平时浮在桌面上的样子 */}
+          <div className="my-4 flex flex-col items-center gap-2 rounded-xl bg-panel py-6">
+            <OverlayPreview theme={overlayWaveTheme} customWave={customWave} showDuration={overlayShowDuration} barCount={OVERLAY_WIDTH_PRESETS[overlayWidth].barCount} streaming={streamingDisplay} />
+          </div>
 
-                {/* 只有一两个字的选项用分段按钮（和「识别语言」一致）；带图样的波形主题才用卡片 */}
-                <div className="mt-4 flex items-center justify-between gap-4">
-                  <p id="overlay-width-label" className="text-sm font-medium">{t('appearance.overlayWidth')}</p>
-                  <Segmented
-                    labelledBy="overlay-width-label"
-                    value={overlayWidth}
-                    options={WIDTH_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
-                    onChange={(value) => void handleOverlayWidthChange(value)}
-                    animated={animate}
-                    // sm：这一行只有标题没有说明，默认的 md（h-8、14px 字）比上下几行的内容都高，显得突兀
-                    size="sm"
-                    className="shrink-0 justify-end"
-                  />
-                </div>
-
-                <div className="mt-4 flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium">{t('appearance.showDuration')}</p>
-                    <p className="text-xs text-muted-foreground">{t('appearance.showDurationDesc')}</p>
-                  </div>
-                  <Switch checked={overlayShowDuration} onChange={handleToggleDuration} noAnimation={!animate} hidden={!ready} />
-                </div>
-
-                <div className="mt-4 flex items-center justify-between">
-                  <div className="pr-3">
-                    <div className="flex items-center gap-1.5">
-                      <p className="text-sm font-medium">{t('appearance.streaming')}</p>
-                      <Tooltip
-                        variant="light"
-                        content={`${t('appearance.streamingHelp')}
-${t('appearance.streamingSetupNote')}`}
-                      >
-                        <Info className="h-3.5 w-3.5 shrink-0 cursor-help text-muted-foreground/50 transition-colors hover:text-muted-foreground" />
-                      </Tooltip>
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {t('appearance.streamingDesc')}{t('appearance.streamingShortNote')}
-                      <button
-                        type="button"
-                        onClick={() => void shellOpen('https://console.volcengine.com/speech/new/setting/activate?projectName=default')}
-                        className="inline-flex items-center gap-0.5 text-primary underline underline-offset-2 decoration-primary/50 transition-colors hover:decoration-primary"
-                      >
-                        {t('appearance.streamingActivate')}
-                        <ExternalLink className="h-3 w-3" />
-                      </button>
-                    </p>
-                  </div>
-                  <Switch checked={streamingDisplay} onChange={handleToggleStreamingDisplay} noAnimation={!animate} hidden={!ready} />
-                </div>
-
-                <div className="mt-4 flex justify-center">
-                  <OverlayPreview theme={overlayWaveTheme} customWave={customWave} showDuration={overlayShowDuration} barCount={OVERLAY_WIDTH_PRESETS[overlayWidth].barCount} streaming={streamingDisplay} />
-                </div>
-              </div>
+          <div className="py-3">
+            <p className="text-sm font-medium">{t('appearance.waveTheme')}</p>
+            {/* 四张卡：默认窗口宽度下排成一行；窗口拉窄到 lg 以下时两两一行，免得「黑底彩色」和色条挤在一起 */}
+            <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+              {themeCards.map((option) => {
+                const active = overlayWaveTheme === option.theme
+                return (
+                  <button
+                    key={option.theme}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => void handleOverlayThemeChange(option.theme)}
+                    // 设置值读回来之前不许有过渡（pitfalls 11），所以 transition 按 animate 开关
+                    className={choiceCardClass(active, cn('flex h-8 items-center justify-between gap-2 rounded-lg px-3 text-xs', !animate && 'transition-none'))}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      {active && <SelectedCheck className="h-3.5 w-3.5" />}
+                      <span className="truncate">{t(option.labelKey)}</span>
+                    </span>
+                    <span className="flex shrink-0 gap-0.5">
+                      {option.barColors.map((c, i) => (
+                        <span key={i} className="h-3 w-1 rounded-sm" style={{ backgroundColor: c }} />
+                      ))}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
-          </CardContent>
-        </Card>
+            {overlayWaveTheme === 'custom' && (
+              <CustomWaveEditor value={customWave} onChange={handleCustomWaveChange} animate={animate} />
+            )}
+          </div>
+
+          <SettingsRow
+            titleId="overlay-width-label"
+            title={t('appearance.overlayWidth')}
+            control={(
+              <Segmented
+                labelledBy="overlay-width-label"
+                value={overlayWidth}
+                options={widthOptions}
+                onChange={(value) => void handleOverlayWidthChange(value)}
+                animated={animate}
+                // sm：这一行只有标题没有说明，默认的 md（h-8、14px 字）比上下几行的内容都高，显得突兀
+                size="sm"
+              />
+            )}
+          />
+
+          <SettingsRow
+            titleId="overlay-duration-label"
+            title={t('appearance.showDuration')}
+            description={t('appearance.showDurationDesc')}
+            control={<Switch checked={overlayShowDuration} onChange={handleToggleDuration} labelledBy="overlay-duration-label" noAnimation={!animate} hidden={!ready} />}
+          />
+
+          <SettingsRow
+            titleId="overlay-streaming-label"
+            title={(
+              <span className="inline-flex items-center gap-1.5">
+                {t('appearance.streaming')}
+                <Tooltip
+                  variant="light"
+                  content={`${t('appearance.streamingHelp')}
+${t('appearance.streamingSetupNote')}`}
+                >
+                  <Info className="h-3.5 w-3.5 shrink-0 cursor-help text-faint transition-colors hover:text-muted-foreground" />
+                </Tooltip>
+              </span>
+            )}
+            description={(
+              <>
+                {t('appearance.streamingDesc')}{t('appearance.streamingShortNote')}
+                <button
+                  type="button"
+                  onClick={() => void shellOpen('https://console.volcengine.com/speech/new/setting/activate?projectName=default')}
+                  className="inline-flex items-center gap-0.5 font-medium text-foreground underline decoration-foreground/30 underline-offset-2 transition-colors hover:decoration-foreground"
+                >
+                  {t('appearance.streamingActivate')}
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </>
+            )}
+            control={<Switch checked={streamingDisplay} onChange={handleToggleStreamingDisplay} labelledBy="overlay-streaming-label" noAnimation={!animate} hidden={!ready} />}
+          />
+        </SettingsGroup>
       </div>
-    </div>
+    </SettingsPage>
   )
 }

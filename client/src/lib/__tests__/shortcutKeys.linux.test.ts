@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/platform', () => ({ IS_MAC: false, IS_LINUX: true }))
 
 import {
+  CTRL_WIN_SHORTCUT,
   getAcceleratorShortcutValidationError,
+  isCtrlWinShortcut,
+  keyEventToShortcutCandidate,
   pttShortcutConflictsWithAccelerator,
 } from '../shortcutKeys'
 
@@ -29,5 +32,19 @@ describe('Linux 快捷键校验', () => {
   it('Super 组合不与被当成 Ctrl 的 PTT 组合冲突', () => {
     expect(pttShortcutConflictsWithAccelerator('ControlLeft+KeyD', 'Super+D')).toBe(false)
     expect(pttShortcutConflictsWithAccelerator('ControlLeft+KeyD', 'Control+D')).toBe(true)
+  })
+
+  // Ctrl + Win 仅 Windows 底层钩子支持，Linux 上不能误判为可录制/可触发
+  it('Ctrl + Super 不作为 Windows 的 Ctrl + Win 录制', () => {
+    expect(isCtrlWinShortcut(CTRL_WIN_SHORTCUT)).toBe(false)
+    const event = {
+      code: 'MetaLeft',
+      key: 'Meta',
+      ctrlKey: true,
+      metaKey: true,
+      altKey: false,
+      shiftKey: false,
+    } as KeyboardEvent
+    expect(keyEventToShortcutCandidate(event, { allowCtrlWin: true })).toBe('')
   })
 })

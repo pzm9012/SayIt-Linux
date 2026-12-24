@@ -10,7 +10,7 @@
 
 随口说，出色写。Typeless、Wispr Flow 的开源替代，免注册、不订阅。
 
-按下快捷键开始说话，再按一次，润色后的文字自动输入到光标位置。
+按一下快捷键开始说话，再按一下结束；或者按住说，松开就停。整理好的文字自动输入到光标位置。
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](./LICENSE)
 [![Platform: Windows | macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D6)](https://github.com/crosswk/SayIt/releases)
@@ -25,9 +25,39 @@
 
 <div align="center">
 
-<img src="docs/images/readme/demo-zh.gif" width="820" alt="SayIt 演示：按下快捷键说话，整理后的文字自动插入光标位置">
+<img src="docs/images/readme/hero-zh.webp" alt="SayIt 演示：在 Claude Code、Codex、Kiro 和 Amazon Quick 里口述需求，悬浮窗实时显示原话，说完后整理好的文字放进输入框">
 
-*按下快捷键说话，说完整理好的文字直接落在光标位置，不用切窗口、不用复制粘贴。*
+*在 Claude Code、Codex、Kiro 这些软件里直接说。口头禅和改口自动整理掉，文字落在光标位置，不用切窗口、不用复制粘贴。*
+
+</div>
+
+---
+
+## 动态演示
+
+<div align="center">
+
+<img src="docs/images/readme/race-zh.webp" alt="同一段话，左边一个键一个键打字，右边按两下右 Alt 说出来：75 秒对 22 秒">
+
+*同一段话，打字 75 秒，说话 22 秒，而且说完已经分好了条目。*
+
+<br>
+
+<img src="docs/images/readme/rules-zh.webp" alt="同一句话，在微信里写成聊天回复，在 Codex 里整理成条理清楚的需求；再换成微信和 Outlook 邮件">
+
+*不同软件不同写法：说一遍，微信里像聊天，Outlook 里是邮件，Codex 里把要求列清楚。*
+
+<br>
+
+<img src="docs/images/readme/context-zh.webp" alt="上下文感知：选中的文字按口述指令翻译、精简；没选中时参考上文的名字和序号接着写">
+
+*上下文感知（默认关闭）：选中文字说一句指令就能翻译、精简、改语气；没选中就参考上文的名字和序号接着写。*
+
+<br>
+
+<img src="docs/images/readme/market-zh.webp" alt="模板市场：别人分享的润色模式点一下加进「我的润色模式」，自己的模式分享出去，审核后上架">
+
+*模板市场：别人写好的点一下就能用，自己写的也能分享。*
 
 </div>
 
@@ -37,37 +67,37 @@
 
 <div align="center">
 
-<img src="docs/images/readme/home-zh.png" width="760" alt="SayIt 首页：口述统计与反馈入口">
+<img src="docs/images/readme/home-zh.png" alt="SayIt 首页：口述统计与反馈入口">
 
 *首页 — 口述时长、字数、节省的时间，以及带上最后一条转录的反馈入口*
 
 <br>
 
-<img src="docs/images/readme/voice-engine-zh.png" width="760" alt="语音引擎：本地 / 云 API / 服务器三种工作模式与 ASR 服务卡片">
+<img src="docs/images/readme/voice-engine-zh.png" alt="语音引擎：本地 / 云 API / 服务器三种工作模式，下面是本地模式已下载的识别模型">
 
-*语音引擎 — 在本地、云 API、服务器三种模式间切换，并配置对应的识别服务。卡片上的耗时是用内置测试音频真跑一次测出来的*
+*语音引擎 — 在本地、云 API、服务器三种模式间切换。本地模式下载好模型，点卡片就能换用，有显卡会自动加速*
 
 <br>
 
-<img src="docs/images/readme/ai-cleanup-zh.png" width="760" alt="AI 整理：内置润色模式与按应用的提示词规则">
+<img src="docs/images/readme/ai-cleanup-zh.png" alt="AI 整理：内置润色模式与按应用的提示词规则">
 
 *AI 整理 — 内置润色模式全部可以改，还能按当前应用自动切换提示词*
 
 <br>
 
-<img src="docs/images/readme/ai-providers-zh.png" width="760" alt="AI 供应商：模型卡片上带实测响应耗时">
+<img src="docs/images/readme/ai-providers-zh.png" alt="AI 服务：模型卡片上带实测响应耗时">
 
-*AI 供应商 — 用你自己的密钥，支持任意 OpenAI 兼容接口，可以一次测完所有卡片的延迟*
+*AI 服务 — 用你自己的密钥，支持任意 OpenAI 兼容接口，可以一次测完所有卡片的延迟*
 
 <br>
 
-<img src="docs/images/readme/history-zh.png" width="760" alt="历史记录：可搜索，展开后可见 ASR 原文、耗时与回放">
+<img src="docs/images/readme/history-zh.png" alt="历史记录：可搜索，展开后可见 ASR 原文、耗时与回放">
 
 *历史记录 — 全部存在本地、可搜索。展开一条能看到 ASR 原文、各段耗时、音频回放和重新识别*
 
 <br>
 
-<img src="docs/images/readme/appearance-zh.png" width="760" alt="外观设置：应用主题、波形主题、悬浮窗长度与流式字幕预览">
+<img src="docs/images/readme/appearance-zh.png" alt="外观设置：应用主题、波形主题、悬浮窗长度与流式字幕预览">
 
 *外观 — 三套应用主题、波形样式、悬浮窗长度，以及边说边出字的流式实时字幕*
 
@@ -97,11 +127,11 @@ SayIt 后端部署使用的是 Qwen3-ASR，效果仅次于豆包，开源模型�
 
 ## 下载使用
 
-**大部分用户直接下载客户端即可，无需任何配置。**
+**下载客户端就能用语音输入，不用配置。想要 AI 整理，再填一个自己的 API Key。**
 
 [下载最新版](https://github.com/crosswk/SayIt/releases/latest)：Windows 10 / 11 下载 `SayIt_<版本>_x64-setup.exe`；Mac 下载 `SayIt_<版本>_arm64.dmg`，需要 Apple 芯片和 macOS 14 及以上。
 
-安装后默认连接我提供的公共服务器，开箱即用。公共服务器只做语音识别，AI 整理从 2026 年 11 月 30 日起不再提供；需要 AI 整理的，在「AI 供应商」里添加自己的模型（比如 DeepSeek），并打开同一页的「本地执行 AI 整理」。
+安装后默认连接我提供的公共服务器，只做语音识别，免费。要用 AI 整理，在新手引导里选一家服务商（比如 DeepSeek）、粘贴 API Key 就行，也可以跳过，以后在「AI 服务」里添加。没有配置时，插入的是识别原文。
 
 也可以先通过 [网页版 Demo](https://sayitapp.site) 快速体验 ASR 的识别速度和效果，无需安装任何东西。
 
@@ -121,6 +151,7 @@ Mac 上默认按一下右 ⌘ 开始、再按一下结束。以后的更新在�
 |------|--------|---------|
 | **服务器模式**（默认） | 快速体验 | 无需配置，连接公共服务器 |
 | **云 API 模式** | 个人用户长期使用 | 自己的 ASR + AI API Key |
+| **本地模式** | 在意隐私、需要离线使用 | 下载一个识别模型，有显卡更快 |
 | **自部署服务器** | 团队 / 企业内部 | 一台带 GPU 的服务器 |
 
 ### 服务器模式（默认）
@@ -137,6 +168,12 @@ Mac 上默认按一下右 ⌘ 开始、再按一下结束。以后的更新在�
 每月成本约几元钱。详见配置文档：
 - [语音识别配置](docs/SayIt%20语音识别配置.md)
 - [AI 润色供应商配置](docs/SayIt%20AI%20润色供应商配置.md)
+
+### 本地模式（离线）
+
+语音识别完全在自己电脑上进行，音频不离开本机。在「语音引擎」里选本地模式，下载一个模型，点卡片就能用。日常中文可以选 SenseVoice Small（速度最快）或 Fun-ASR Nano，只说英文选 Parakeet Unified EN，追求准确率选 Qwen3-ASR 1.7B。检测到显卡会自动加速，没有显卡用 CPU 也能跑。
+
+打开「设置 → 外观 → 流式实时字幕」，本地模型也能边说边出字。AI 整理是另外一步：开着时，识别出的文字会发给你配置的 AI 服务。
 
 ### 自部署服务器（团队 / 企业）
 
@@ -174,16 +211,18 @@ cd backend && uvicorn app.main:app --host 0.0.0.0 --port 8000
 ## 功能特性
 
 - **全局语音输入** — 在任何应用中按下快捷键即可口述，文字自动插入光标位置
-- **免提或按住说话** — 按一次开始、再按一次结束，或者按住说、松开就停，两种方式各用一个快捷键
-- **AI 智能润色** — 口语自动转书面语，去口癖、纠错、分段，Prompt 完全可自定义
-- **上下文感知**（默认关闭）— 开启后会读取光标附近的文本，让新说的话在语气、术语和格式上与前后文衔接；先选中一段文字再开口，说出的话会被当成对它的编辑指令（翻译、精简、改写或提问），处理完直接替换选中内容。选区编辑默认沿用当前 AI 模型，也可在「AI 整理 → 上下文感知」中选择单独的已保存模型。密码框会自动跳过
-- **多种语音识别** — 云端可选豆包、千问、OpenAI、Gemini、xAI Grok、OpenRouter、小米 MiMo、DeepSeek、Groq Whisper，也可以填自己的地址接入任意 OpenAI 兼容服务；本地离线识别有 7 档 GGUF 模型（Parakeet Unified EN、SenseVoice、Fun-ASR Nano、Nemotron 3.5、Qwen3-ASR 三档），可用显卡加速；OpenAI、Groq、xAI 等云端服务可以指定识别语种
+- **一个键，按一下或按住都行** — 按一次开始、再按一次结束，或者按住说、松开就停
+- **AI 智能润色** — 口语自动转书面语，去口癖、纠错、分段，Prompt 完全可自定义；新建润色模式时说一句想要的效果，AI 帮你把名称和提示词写好
+- **上下文感知**（默认关闭）— 开启后会读取光标附近的文本，让新说的话在语气、术语和格式上与前后文衔接；先选中一段文字再开口，说出的话会被当成对它的编辑指令（翻译、精简、改写或提问），处理完直接替换选中内容。选区编辑默认沿用当前 AI 模型，也可在「AI 整理 → 高级 → 上下文感知」中选择单独的已保存模型。密码框会自动跳过
+- **多种语音识别** — 云端可选豆包、千问、OpenAI、Gemini、xAI Grok、OpenRouter、小米 MiMo、DeepSeek、Groq Whisper，也可以填自己的地址接入任意 OpenAI 兼容服务；本地离线识别有 7 档 GGUF 模型（Parakeet Unified EN、SenseVoice、Fun-ASR Nano、Nemotron 3.5、Qwen3-ASR 三档），可用显卡加速；OpenAI、Groq、xAI 等云端服务可以指定识别语言；中文结果可以统一成简体或繁体
 - **中英双语界面** — 默认跟随系统语言，也可以在设置里随时切换
+- **不同软件不同写法** — 二十多款常用软件已经配好：微信、QQ 像平时聊天，Outlook 写成邮件，Codex、Cursor 这类 AI 工具把要求列清楚；在「应用规则」里随时改
+- **模板市场** — 别人写好的润色模式点一下就能添加，自己写的也能分享，审核通过后大家都能用
 - **热词增强** — 自定义专业术语词表；豆包、千问、服务器模式会参与 ASR 识别偏置，本地模型和不支持热词的云端服务则通过 AI 整理/文本处理做后处理纠错，热词页会说明当前配置属于哪种
 - **语音翻译** — 给它设一个快捷键，说完直接把译文写进光标处，目标语言可选五十多种
 - **随便问** — 用语音提问，答案显示在屏幕下方的卡片里，不写进文档；DeepSeek 等模型可以联网搜索
-- **悬浮窗反馈** — 录音状态、波形动画、录音时长实时可见；豆包、千问、OpenAI、Gemini 的实时识别下还能边说边出字幕
-- **历史记录** — 所有转录结果本地保存，支持搜索和收藏
+- **悬浮窗反馈** — 录音状态、波形动画、录音时长实时可见；打开实时字幕后还能边说边出字，所有本地模型都支持，云端支持豆包、千问、OpenAI、Gemini 和 xAI Grok 的实时模型
+- **历史记录** — 所有转录结果本地保存，支持搜索、收藏、回放和重新识别；能看到录音占用的空间，也可以一次清空
 - **隐私可控** — 支持完全自部署，数据流向透明
 
 ## 项目结构
@@ -201,9 +240,9 @@ SayIt/
 │   └── src-tauri/
 │       └── src/              # Rust 后端（键盘钩子、系统集成、SQLite）
 ├── server/                   # 后端服务（FastAPI + GPU 推理）
-│   ├── backend/app/          # FastAPI 应用（ASR、LLM、WebSocket、Admin）
+│   ├── backend/app/          # FastAPI 应用（ASR、LLM、WebSocket）
 │   ├── gateway/              # HTTPS 反向代理（Node.js）
-│   ├── web/                  # 网页版（落地页、Demo、Admin 面板）
+│   ├── web/                  # 网页版（落地页、Demo）
 │   ├── prompts/              # LLM 提示词 + 热词
 │   ├── releases/             # 客户端安装包 + 自动更新配置
 │   ├── docker-compose.yml    # 一键部署
@@ -274,10 +313,10 @@ cd backend && uvicorn app.main:app --port 8000
 ## 常见问题
 
 **免费吗？**
-客户端免费开源，不用注册。默认的服务器模式连接公共试用服务器做语音识别，也是免费的。服务器端的 AI 整理 2026 年 11 月 30 日起停止提供，想要 AI 整理，在「AI 供应商」里添加自己的模型（DeepSeek、千问、豆包等，或本地 Ollama），再打开同一页的「本地执行 AI 整理」。
+客户端免费开源，不用注册。默认的服务器模式连接公共试用服务器做语音识别，也是免费的。AI 整理用你自己的 API Key，在「AI 服务」里添加模型（DeepSeek、千问、豆包等，或本地 Ollama），添加后会自动改用它。不加也能用，插入的是识别原文。
 
 **要换掉现在的输入法吗？**
-不用。SayIt 靠全局快捷键工作，和你现在用的键盘、输入法同时存在。默认按一次右 Alt（Mac 是右 ⌘）开始说话，再按一次结束；也可以另设一个按住说话的键，按住说、松开就停。
+不用。SayIt 靠全局快捷键工作，和你现在用的键盘、输入法同时存在。默认按一次右 Alt（Mac 是右 ⌘）开始说话，再按一次结束；也可以按住它说，松开就停。
 
 **能在 Claude Code、Cursor、终端里用吗？**
 能。文字直接打到光标所在的位置，IDE、终端、浏览器、聊天软件都行。给 AI 写提示词是最常见的用法。
@@ -293,22 +332,31 @@ Windows 10、11（x64），以及 macOS 14 及以上的 Apple 芯片 Mac。暂�
 
 ## 交流反馈
 
-关注微信公众号获取更新动态，或扫码加入用户反馈微信群一起交流：
+关注作者「自刘地」，看 SayIt 的更新动态和使用视频：
 
 <div align="center">
 
 <table>
 <tr>
-<td align="center"><img src="docs/images/readme/wechat-official-account.jpg" width="220" alt="SayIt 微信公众号"><br>微信公众号</td>
-<td align="center"><img src="docs/images/readme/wechat-group.jpg" width="220" alt="SayIt 用户反馈微信群"><br>用户反馈群</td>
+<td align="center"><img src="docs/images/readme/qr-wechat.png" width="160" alt="微信公众号「自刘地」二维码"><br><img src="docs/images/readme/brand-wechat.svg" height="18" align="absmiddle" alt=""> 公众号</td>
+<td align="center"><a href="https://space.bilibili.com/408773931"><img src="docs/images/readme/qr-bilibili.png" width="160" alt="B 站「自刘地」二维码"></a><br><img src="docs/images/readme/brand-bilibili.svg" height="18" align="absmiddle" alt=""> B 站</td>
+<td align="center"><a href="http://xhslink.com/m/AKvGPMtRLPZ"><img src="docs/images/readme/qr-xiaohongshu.png" width="160" alt="小红书「自刘地」二维码"></a><br><img src="docs/images/readme/brand-xiaohongshu.svg" height="16" align="absmiddle" alt=""> 小红书</td>
 </tr>
 </table>
 
 </div>
 
+扫码加入微信用户反馈群，一起交流：
+
+<div align="center">
+
+<img src="docs/images/readme/wechat-group.jpg" width="220" alt="SayIt 用户反馈微信群二维码">
+
+</div>
+
 ## 贡献
 
-欢迎提交 Bug 报告和功能建议！请阅读 [贡献指南](./CONTRIBUTING.md)。
+欢迎反馈 Bug、提功能建议，也欢迎提 PR。每个 PR 作者都会认真看，但不保证合并，详见 [贡献指南](./CONTRIBUTING.md)。
 
 ## Contributors
 

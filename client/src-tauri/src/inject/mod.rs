@@ -275,10 +275,15 @@ pub enum EditableGate {
     UiaRichEditor,
     /// UIA 说这个可编辑控件是只读的
     UiaReadOnly,
+    /// UIA / AX 明确说焦点是按钮、菜单、链接这类不能输入文字的控件（见 NON_TEXT_CONTROL_TYPES）。
+    /// 排在进程名白名单之前：进程名只能说明「这个程序里有输入框」，压不过「焦点就在按钮上」。
+    UiaNonTextControl,
     /// Chromium 窗口且能获得键盘焦点，乐观放行
     ChromiumOptimistic,
     /// 前面几层都没信号，靠进程名白名单放行
     ProcessAllowlist,
+    /// 四层判据全部落空，但用户在复制卡片上点过「以后直接写入」（见 set_direct_insert_apps）
+    UserAllowlist,
     /// 四层判据全部落空
     NoSignal,
     /// macOS：辅助功能没给出否定信号（拿不到焦点元素，或焦点不是按钮/菜单这类控件），乐观放行
@@ -294,7 +299,7 @@ impl EditableGate {
     pub fn is_editable(self) -> bool {
         !matches!(
             self,
-            Self::ExplorerDesktopReject | Self::UiaReadOnly | Self::NoSignal
+            Self::ExplorerDesktopReject | Self::UiaReadOnly | Self::UiaNonTextControl | Self::NoSignal
         )
     }
 
@@ -307,8 +312,10 @@ impl EditableGate {
             Self::UiaEditableControl => "uia_editable_control",
             Self::UiaRichEditor => "uia_rich_editor",
             Self::UiaReadOnly => "uia_read_only",
+            Self::UiaNonTextControl => "uia_non_text_control",
             Self::ChromiumOptimistic => "chromium_optimistic",
             Self::ProcessAllowlist => "process_allowlist",
+            Self::UserAllowlist => "user_allowlist",
             Self::NoSignal => "no_signal",
             #[cfg(target_os = "macos")]
             Self::AxOptimistic => "ax_optimistic",
@@ -328,11 +335,57 @@ pub fn is_likely_editable_pub(ctx: &context::AppContext) -> bool {
     windows_editability_gate(ctx).is_editable()
 }
 
+/// 用户在复制卡片上点过「以后直接写入」的程序（进程名，小写）。
+///
+/// 存在 storage 的 `directInsertApps`，启动时和每次改动时同步到这里。放成进程内状态而不是
+/// 每次判据都去读库：判据有两个调用方（录音开始时的预探测、没有句柄时的老兜底路径），
+/// 都从这一份读，才不会一条路放行、另一条路拦下。
+static DIRECT_INSERT_APPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub const DIRECT_INSERT_APPS_KEY: &str = "directInsertApps";
+
+/// 规范化：去空白、转小写、去重，保持原顺序。存库和比较都用这个形式。
+pub fn normalize_direct_insert_apps<I, S>(apps: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for app in apps {
+        let name = app.as_ref().trim().to_lowercase();
+        if !name.is_empty() && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+pub fn set_direct_insert_apps(apps: Vec<String>) {
+    let normalized = normalize_direct_insert_apps(apps);
+    if let Ok(mut guard) = DIRECT_INSERT_APPS.lock() {
+        *guard = normalized;
+    }
+}
+
+fn direct_insert_apps() -> Vec<String> {
+    DIRECT_INSERT_APPS.lock().map(|guard| guard.clone()).unwrap_or_default()
+}
+
 /// 判据只有这一份实现。别再复制一份出来只为了拿一个 bool 结论 —— 两份判据迟早漂移，
 /// 而漂移的症状是「改了一处，另一条路径照旧」。需要 bool 就 `.is_editable()`。
 pub fn editability_gate(ctx: &context::AppContext) -> EditableGate {
+    editability_gate_with(ctx, &direct_insert_apps())
+}
+
+/// `editability_gate` 的纯函数版本，用户名单由参数传入（单测用它，不碰进程内状态）。
+///
+/// 用户名单只翻转 `NoSignal`：桌面、只读控件这类**明确拒绝**的照样拒绝，
+/// 否则用户在某个程序里点过一次，以后焦点落在它的只读区域也会去 Ctrl+V。
+/// macOS 不用：那边的 NoSignal 表示焦点是列表、表格这类控件或已禁用，是明确的否定信号。
+pub fn editability_gate_with(ctx: &context::AppContext, user_apps: &[String]) -> EditableGate {
     #[cfg(target_os = "macos")]
     {
+        let _ = user_apps;
         macos::editability_gate(ctx)
     }
     #[cfg(target_os = "linux")]
@@ -341,9 +394,32 @@ pub fn editability_gate(ctx: &context::AppContext) -> EditableGate {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        windows_editability_gate(ctx)
+        let gate = windows_editability_gate(ctx);
+        let proc = ctx.process_name.trim().to_lowercase();
+        if gate == EditableGate::NoSignal && !proc.is_empty() && user_apps.iter().any(|app| *app == proc) {
+            return EditableGate::UserAllowlist;
+        }
+        gate
     }
 }
+
+/// UIA 控件类型里肯定不能输入文字的那些。命中即拒绝，进程名白名单也翻不回来。
+///
+/// 只放「按定义就不是文本」的类型。下面这些刻意不放，加之前先看 sayit.log 里
+/// `Recording started` 的 controlType 统计：
+/// - `List`：MobaXterm 的终端区就报这个（TListBox，2026-12 本机 141 次插字全在这里）；
+/// - `DataItem`：Excel 单元格；
+/// - `ListItem` / `TreeItem` / `Text` / `Pane` / `Group` / `Custom` / `Window`：自绘界面常报这些，
+///   微信 4 的输入框在 UIA 里就只是一个 `Window`。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const NON_TEXT_CONTROL_TYPES: &[&str] = &[
+    "Button", "SplitButton", "CheckBox", "RadioButton",
+    "MenuItem", "Menu", "MenuBar",
+    "Tab", "TabItem", "Hyperlink", "Image",
+    "ScrollBar", "Slider", "Thumb",
+    "ToolBar", "TitleBar", "StatusBar", "Header", "HeaderItem",
+    "ProgressBar", "Separator", "ToolTip",
+];
 
 /// Windows 的四层判据（caret / 原生控件类名 / UIA / 进程名白名单）。
 /// 纯逻辑、不调系统 API，所以在 mac 上也编译，单测照样跑。
@@ -384,6 +460,14 @@ fn windows_editability_gate(ctx: &context::AppContext) -> EditableGate {
     if !ctx.control_type.is_empty() {
         let ct = ctx.control_type.as_str();
 
+        // 焦点明确是按钮、菜单这类控件：不管什么程序都拒绝，不再往下查进程名。
+        // 以前只有 Chromium 分支查这张表，其他程序（MobaXterm 的工具栏按钮 TsBitBtn）会落到
+        // 进程名白名单被放行，SendInput 照常返回成功，文字没进去也不弹卡片（2026-12-21 实测）。
+        // 排在 caret 之后：系统报了文本光标仍然最可信。
+        if NON_TEXT_CONTROL_TYPES.contains(&ct) {
+            return EditableGate::UiaNonTextControl;
+        }
+
         // Definitely editable control types
         let is_editable_control = ct == "Edit" || ct == "Document" || ct == "ComboBox";
 
@@ -414,28 +498,10 @@ fn windows_editability_gate(ctx: &context::AppContext) -> EditableGate {
             || wc.contains("chrome_widgetwin_1")
             || fc.contains("intermediate d3d window");
 
+        // Optimistic: keyboard-focusable element in Chromium is likely an input area.
+        // 按钮、菜单这类已经在上面被 NON_TEXT_CONTROL_TYPES 拒掉了。
         if is_chromium_class && ctx.is_keyboard_focusable && ctx.is_enabled {
-            // Optimistic: keyboard-focusable element in Chromium is likely an
-            // input area. Only reject known non-editable types.
-            let definitely_not_editable = ct == "Button"
-                || ct == "MenuItem"
-                || ct == "MenuBar"
-                || ct == "Menu"
-                || ct == "Tab"
-                || ct == "TabItem"
-                || ct == "ToolBar"
-                || ct == "TitleBar"
-                || ct == "ScrollBar"
-                || ct == "Image"
-                || ct == "Hyperlink"
-                || ct == "StatusBar"
-                || ct == "Header"
-                || ct == "HeaderItem"
-                || ct == "Separator"
-                || ct == "ProgressBar";
-            if !definitely_not_editable {
-                return EditableGate::ChromiumOptimistic;
-            }
+            return EditableGate::ChromiumOptimistic;
         }
 
         // For non-Chromium windows with UIA data: if it's not an editable type,
@@ -650,6 +716,7 @@ unsafe fn do_inject(target: HWND, focus: HWND, text: &str, restore_clipboard: bo
     );
 
     // Release stuck modifiers
+    wait_for_win_key_release();
     release_modifiers();
     std::thread::sleep(std::time::Duration::from_millis(15));
 
@@ -681,19 +748,20 @@ unsafe fn do_inject(target: HWND, focus: HWND, text: &str, restore_clipboard: bo
         sent, last_err, focus_class, target.0 as isize, focus.0 as isize, text.len(), fg_ok
     );
 
-    // SendInput Ctrl+V is fire-and-forget. For Chromium-class windows we
-    // used to mark ALL results as uncertain, but that was too aggressive —
-    // it blocked every browser input field. Now we only mark as uncertain
-    // when UIA says the focused element is NOT an editable control.
-    let uncertain = false; // UIA-based editability is checked upstream in probe
-
     if sent >= 4 {
+        // SendInput 返回 4 不代表插进去了（pitfalls 28）：目标以管理员运行、SayIt 没有时，
+        // UIPI 会静默丢掉按键，返回值和 GetLastError 都照常。这是唯一能提前看出来的情况，
+        // 标成 uncertain，前端会在插入之后再弹复制卡片，文字不会就这么丢了。
+        // 只认「确定是管理员」(Some(true))：令牌打不开（None）也可能是系统进程、受保护进程，
+        // 把它也算上的话，那些程序里每次插字都会多弹一张卡片。
+        let (self_elevated, target_elevated) = elevation_state(target);
+        let likely_uipi = self_elevated == Some(false) && target_elevated == Some(true);
         return InjectResult {
             ok: true,
             strategy: Some("send_input".to_string()),
-            reason: None,
+            reason: likely_uipi.then(|| "target_elevated".to_string()),
             detail: Some(detail),
-            uncertain,
+            uncertain: likely_uipi,
         };
     }
 
@@ -1157,6 +1225,17 @@ unsafe fn describe_paste_target(target: HWND, paste_target: HWND) -> String {
 /// —— 此时 "selfElevated=false targetElevated=?" 本身就强烈暗示目标是管理员进程。
 #[cfg(windows)]
 fn describe_elevation(target: HWND) -> String {
+    let (self_elevated, target_elevated) = elevation_state(target);
+    format!(
+        "selfElevated={} targetElevated={}",
+        fmt_bool_opt(self_elevated),
+        fmt_bool_opt(target_elevated)
+    )
+}
+
+/// (SayIt 是否以管理员运行, 目标是否以管理员运行)。查不到记 None。
+#[cfg(windows)]
+fn elevation_state(target: HWND) -> (Option<bool>, Option<bool>) {
     use std::sync::OnceLock;
     static SELF_ELEVATED: OnceLock<Option<bool>> = OnceLock::new();
     let self_elevated = *SELF_ELEVATED.get_or_init(|| unsafe { token_elevated(ffi::GetCurrentProcess()) });
@@ -1178,11 +1257,7 @@ fn describe_elevation(target: HWND) -> String {
             }
         }
     };
-    format!(
-        "selfElevated={} targetElevated={}",
-        fmt_bool_opt(self_elevated),
-        fmt_bool_opt(target_elevated)
-    )
+    (self_elevated, target_elevated)
 }
 
 #[cfg(windows)]
@@ -1312,6 +1387,29 @@ fn make_key_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
             },
         },
     }
+}
+
+/// Win 还按着就先等它松开，最多 600ms。
+///
+/// 语音输入键可以是 Ctrl + Win，松开其中一个录音就结束；出字快的时候另一个可能还没抬起来，
+/// 这时发 Ctrl+V 会变成 Ctrl+Win+V（Win11 上打开声音输出面板），字插不进去，SendInput 还报成功。
+/// 不像下面那几个键一样补发抬起：Win 的抬起会弹开始菜单，把焦点抢走。
+#[cfg(windows)]
+unsafe fn wait_for_win_key_release() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    let held = || GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0;
+    if !held() {
+        return;
+    }
+    let started = Instant::now();
+    while held() && started.elapsed().as_millis() < 600 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    crate::commands::system::write_log_line(&format!(
+        "[RUST] [inject] waited for the Win key before pasting waitedMs={} released={}",
+        started.elapsed().as_millis(),
+        !held()
+    ));
 }
 
 #[cfg(windows)]
@@ -1694,6 +1792,8 @@ mod tests {
         describe_editability, is_likely_editable_pub, normalize_for_edit, selection_len_matches,
         windows_editability_gate as editability_gate, EditableGate,
     };
+    #[cfg(not(target_os = "macos"))]
+    use super::{editability_gate_with, normalize_direct_insert_apps};
     use crate::context::AppContext;
 
     /// 这条判据决定「长度没变」时要不要重试。认错成「替换成功」只是少救一次；
@@ -1774,6 +1874,109 @@ mod tests {
         // 放行微信的确实是进程名那一层，不是别的判据顺手放过去的。
         assert_eq!(editability_gate(&ctx), EditableGate::NoSignal);
         assert!(!is_likely_editable_pub(&ctx));
+    }
+
+    /// MobaXterm 2026-12-21 实测：焦点在工具栏按钮（TsBitBtn，UIA Button）上时，以前落到
+    /// 进程名白名单被放行，SendInput 报成功、没插进去也不弹卡片。
+    fn mobaxterm_ctx(control_type: &str, focus_class: &str) -> AppContext {
+        AppContext {
+            process_name: "MobaXterm.exe".to_string(),
+            window_class: "TMobaXtermForm".to_string(),
+            focus_class: focus_class.to_string(),
+            has_caret: false,
+            control_type: control_type.to_string(),
+            is_keyboard_focusable: true,
+            is_enabled: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn button_focus_beats_process_allowlist() {
+        let ctx = mobaxterm_ctx("Button", "TsBitBtn");
+        assert_eq!(editability_gate(&ctx), EditableGate::UiaNonTextControl);
+        assert!(!is_likely_editable_pub(&ctx));
+    }
+
+    /// 和上一条是一对：MobaXterm 的终端区报的是 List，必须照常靠进程名放行。
+    /// 有人把 List 加进 NON_TEXT_CONTROL_TYPES 时这条会失败。
+    #[test]
+    fn mobaxterm_terminal_list_still_editable() {
+        let ctx = mobaxterm_ctx("List", "TListBox");
+        assert_eq!(editability_gate(&ctx), EditableGate::ProcessAllowlist);
+    }
+
+    /// Chromium 分支以前也查按钮，但查到之后不拒绝，而是落到进程名白名单（chrome / kiro）被放行。
+    #[test]
+    fn chromium_button_is_rejected_not_allowlisted() {
+        let ctx = AppContext {
+            process_name: "Kiro.exe".to_string(),
+            window_class: "Chrome_WidgetWin_1".to_string(),
+            focus_class: "Chrome_WidgetWin_1".to_string(),
+            control_type: "Button".to_string(),
+            is_keyboard_focusable: true,
+            is_enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(editability_gate(&ctx), EditableGate::UiaNonTextControl);
+        // 同一个窗口里可聚焦的 Group（网页编辑器的 contenteditable）照旧乐观放行
+        let editor = AppContext { control_type: "Group".to_string(), ..ctx };
+        assert_eq!(editability_gate(&editor), EditableGate::ChromiumOptimistic);
+    }
+
+    /// 系统报了文本光标时仍然最优先，哪怕 UIA 说焦点是按钮。
+    #[test]
+    fn caret_still_wins_over_non_text_control() {
+        let mut ctx = mobaxterm_ctx("Button", "TsBitBtn");
+        ctx.has_caret = true;
+        assert_eq!(editability_gate(&ctx), EditableGate::Caret);
+    }
+
+    /// Excel 的单元格在 UIA 里是 DataItem，不能被当成按钮类拒掉。
+    #[test]
+    fn excel_data_item_still_editable() {
+        let ctx = AppContext {
+            process_name: "EXCEL.EXE".to_string(),
+            window_class: "XLMAIN".to_string(),
+            focus_class: "EXCEL7".to_string(),
+            control_type: "DataItem".to_string(),
+            is_enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(editability_gate(&ctx), EditableGate::ProcessAllowlist);
+    }
+
+    /// 「以后直接写入」名单翻不回按钮类拒绝：焦点在按钮上时插了也没用。
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn user_allowlist_does_not_flip_non_text_control() {
+        let apps = normalize_direct_insert_apps(["mobaxterm.exe"]);
+        let ctx = mobaxterm_ctx("Button", "TsBitBtn");
+        assert_eq!(editability_gate_with(&ctx, &apps), EditableGate::UiaNonTextControl);
+    }
+
+    /// 用户在复制卡片上点过「以后直接写入」：只把 NoSignal 翻成 UserAllowlist。
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn user_allowlist_only_flips_no_signal() {
+        let apps = normalize_direct_insert_apps(["  QBittorrent.EXE ", "qbittorrent.exe", ""]);
+        assert_eq!(apps, vec!["qbittorrent.exe".to_string()]);
+
+        let ctx = weixin_4x_ctx("qbittorrent.exe");
+        assert_eq!(editability_gate_with(&ctx, &apps), EditableGate::UserAllowlist);
+        assert!(EditableGate::UserAllowlist.is_editable());
+        // 不在名单里的程序不受影响
+        assert_eq!(editability_gate_with(&weixin_4x_ctx("other.exe"), &apps), EditableGate::NoSignal);
+
+        // 明确拒绝的照样拒绝：把 explorer 加进名单，桌面也不能变成可写
+        let desktop = AppContext {
+            process_name: "explorer.exe".to_string(),
+            window_class: "Progman".to_string(),
+            focus_class: "SysListView32".to_string(),
+            ..Default::default()
+        };
+        let with_explorer = normalize_direct_insert_apps(["explorer.exe"]);
+        assert_eq!(editability_gate_with(&desktop, &with_explorer), EditableGate::ExplorerDesktopReject);
     }
 
     /// 桌面图标重命名时 explorer 确实有 caret，但那里不是文本注入目标；

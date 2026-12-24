@@ -9,6 +9,7 @@ import * as bridge from '@/services/bridge'
 import {
   displayShortcut,
   getSingleKeyDisplay,
+  isCtrlWinShortcut,
   isSingleKeySetting,
   keyEventToShortcutCandidate,
   pttShortcutConflictsWithAccelerator,
@@ -16,6 +17,7 @@ import {
 import {
   ComboShortcutInput,
   checkShortcutBeforeCommit,
+  CtrlWinNote,
 } from '@/features/settings/ShortcutInputs'
 import { refreshPTTSetting, setShortcutCaptureActive } from '@/services/webviewKeyboardFallback'
 import appIcon from '@/assets/icon-128.png'
@@ -24,6 +26,7 @@ import { useT } from '@/i18n/useT'
 import { IS_LINUX, IS_MAC } from '@/lib/platform'
 import { getDefault } from '@/services/defaults'
 import { MacPermissionsPanel } from '@/components/MacPermissionsPanel'
+import { useWelcomeAi, WelcomeAiStep } from '@/components/welcome/WelcomeAiStep'
 
 /** 免提的默认键（Windows 右 Alt，mac 右 ⌘） */
 const DEFAULT_HANDS_FREE: string = getDefault<string>('shortcutHandsFree') || 'AltRight'
@@ -37,7 +40,7 @@ const DEFAULT_HANDS_FREE: string = getDefault<string>('shortcutHandsFree') || 'A
  */
 async function validateHandsFreeAgainstPTT(value: string): Promise<string | null> {
   if (!value) return null
-  // 按住说话默认不绑（空串），用户在设置里设过才会撞上
+  // 独立的按住说话键 0.2.8 起并入免提键，启动时存量值被清空；这条检查只为还没重启过的旧数据留着
   const ptt = await getSetting('shortcutPTT', '') as string
   return pttShortcutConflictsWithAccelerator(ptt, value)
     ? t('settings.shortcuts.conflictPtt')
@@ -99,7 +102,7 @@ function KeyboardHint({ activeKeys, pressed }: { activeKeys: string[]; pressed?:
                   ? 'bg-foreground text-background font-bold shadow-lg ring-2 ring-foreground/30 scale-110'
                   : isActive
                     ? 'bg-primary text-primary-foreground font-semibold shadow-sm ring-2 ring-primary/30'
-                    : 'border border-border/60 bg-muted/30 text-muted-foreground'
+                    : 'border border-divider bg-panel text-muted-foreground'
                   }`}
                 style={{
                   width: isActive ? (key.w || 30) + 4 : key.w || 30,
@@ -144,7 +147,7 @@ function ReadyHint({ template, keyLabel }: { template: string; keyLabel: string 
   return (
     <>
       {before}
-      <span className="rounded border border-border bg-muted/50 px-1.5 py-0.5 font-medium text-foreground">{keyLabel}</span>
+      <span className="rounded border border-border bg-panel px-1.5 py-0.5 font-medium text-foreground">{keyLabel}</span>
       {after}
     </>
   )
@@ -154,8 +157,11 @@ interface WelcomeGuideProps {
   onComplete: () => void
 }
 
-/** 向导步骤。mac 多一步「权限」：没有辅助功能授权，热键和插字都用不了。 */
-const STEP_IDS = ['welcome', 'features', ...(IS_MAC ? ['permissions'] : []), 'hotkey', 'try', 'done'] as const
+/**
+ * 向导步骤。mac 多一步「权限」：没有辅助功能授权，热键和插字都用不了。
+ * 「ai」是可选的：填自己的 API Key 才有 AI 整理。放在「试一试」前面，填完当场就能看到整理后的效果。
+ */
+const STEP_IDS = ['welcome', 'features', ...(IS_MAC ? ['permissions'] : []), 'hotkey', 'ai', 'try', 'done'] as const
 type StepId = (typeof STEP_IDS)[number]
 
 export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
@@ -189,8 +195,8 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
    * 组合键的主键（D）本来就不在图上，把图补成整块键盘会把这一步的卡片撑爆。
    * 已经会按组合键的用户也不需要这张图。按下过程中保持显示，避免中途闪一下。
    */
-  const showKeyboardHint = isPressing || isSingleKeySetting(shownKey)
-  const hintActiveKeys = isPressing ? pressedCodes : [shownKey]
+  const showKeyboardHint = isPressing || isSingleKeySetting(shownKey) || isCtrlWinShortcut(shownKey)
+  const hintActiveKeys = isPressing ? pressedCodes : shownKey.split('+')
 
   useEffect(() => {
     getSetting('shortcutHandsFree', DEFAULT_HANDS_FREE).then((k) => {
@@ -258,7 +264,7 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
     // 所以右 Alt 这类平时被吞掉的键在这一步也走这条路。
     const onDown = (event: KeyboardEvent) => {
       if (event.repeat) return
-      const candidate = keyEventToShortcutCandidate(event)
+      const candidate = keyEventToShortcutCandidate(event, { allowCtrlWin: true })
       // **录不成快捷键的键一律放行，不要 preventDefault。**
       // 裸 Tab、裸 Enter 都不是合法的免提键（candidate 为 null），拦下来只会把
       // 键盘用户困在这一步：Tab 移不了焦点，Enter 点不了「下一步」。
@@ -269,7 +275,8 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
       syncPressed()
       // candidate 为 null（单按 Ctrl）时保留上一个候选，别覆盖成空 ——
       // 否则 Ctrl+D 里任何一个不成型的中间事件都会把已经录到的组合键抹掉。
-      if (candidate) {
+      // 空串 = 按住了两个修饰键、还没有主键：先前那个单键候选要丢掉，否则会存成单独的「左 Ctrl」。
+      if (candidate !== null) {
         session.candidate = candidate
         setCapturing(candidate)
         setCaptureError('')
@@ -336,6 +343,19 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
     }
   }, [stepId])
 
+  const ai = useWelcomeAi()
+  const [leavingAi, setLeavingAi] = useState(false)
+  const handleNext = async () => {
+    if (stepId === 'ai') {
+      if (leavingAi) return
+      setLeavingAi(true)
+      // 存不下来也别把人卡在这一步：之后还能在「AI 服务」里配
+      await ai.leave().catch(() => { })
+      setLeavingAi(false)
+    }
+    setStep(step + 1)
+  }
+
   const canTest = workMode === 'server' && serverOk === true
   const totalSteps = STEP_IDS.length
   const isLast = step === totalSteps - 1
@@ -347,9 +367,9 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
         return (
           <div className="flex flex-col items-center text-center">
             <img src={appIcon} alt="SayIt" className="mb-6 h-20 w-20 rounded-2xl" />
-            <h1 className="text-3xl font-bold tracking-tight" style={{ fontFamily: "'Nunito', sans-serif", fontWeight: 800 }}>{t('welcome.title')}</h1>
+            <h1 className="text-3xl font-bold tracking-tight">{t('welcome.title')}</h1>
             <p className="mt-3 text-base text-muted-foreground">{t('welcome.tagline')}</p>
-            <p className="mt-1.5 text-sm text-muted-foreground/70">{t('welcome.subtitle')}</p>
+            <p className="mt-1.5 text-sm text-muted-foreground">{t('welcome.subtitle')}</p>
           </div>
         )
 
@@ -360,9 +380,9 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
             <h2 className="mb-5 text-center text-xl font-bold">{t('welcome.featuresTitle')}</h2>
             <div className="space-y-3">
               {[
-                { icon: Mic, title: t('welcome.feature.handsFree.title'), desc: t('welcome.feature.handsFree.desc'), color: 'text-blue-500 bg-blue-500/10' },
-                { icon: Sparkles, title: t('welcome.feature.ai.title'), desc: t('welcome.feature.ai.desc'), color: 'text-amber-500 bg-amber-500/10' },
-                { icon: Globe, title: t('welcome.feature.deploy.title'), desc: t('welcome.feature.deploy.desc'), color: 'text-emerald-500 bg-emerald-500/10' },
+                { icon: Mic, title: t('welcome.feature.handsFree.title'), desc: t('welcome.feature.handsFree.desc'), color: 'text-info-strong bg-info/10' },
+                { icon: Sparkles, title: t('welcome.feature.ai.title'), desc: t('welcome.feature.ai.desc'), color: 'text-warning-strong bg-warning/10' },
+                { icon: Globe, title: t('welcome.feature.deploy.title'), desc: t('welcome.feature.deploy.desc'), color: 'text-success-strong bg-success/10' },
               ].map(({ icon: Icon, title, desc, color }) => (
                 <Card key={title}>
                   <CardContent className="flex items-center gap-4 p-4">
@@ -410,7 +430,7 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
                 className={`inline-flex items-center justify-center rounded-xl border-2 px-8 py-4 text-lg font-bold transition-all ${isPressing
                   ? 'border-foreground bg-foreground text-background scale-105 shadow-xl'
                   : keyConfirmed
-                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600'
+                    ? 'border-success bg-success/10 text-success-strong'
                     : 'border-primary/40 bg-primary/5 text-primary animate-pulse'
                   }`}
               >
@@ -421,7 +441,7 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
             {/* 键盘位置示意 */}
             {showKeyboardHint && (
               <div className="w-full rounded-xl border bg-card p-3">
-                <p className="mb-2 text-[11px] text-muted-foreground">{t('welcome.keyPosition')}</p>
+                <p className="mb-2 text-2xs text-muted-foreground">{t('welcome.keyPosition')}</p>
                 <KeyboardHint activeKeys={hintActiveKeys} pressed={isPressing} />
               </div>
             )}
@@ -431,9 +451,12 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
               <p role="alert" className="mt-4 text-xs text-destructive">{captureError}</p>
             )}
             {!keyConfirmed && !captureError && (
-              <p className="mt-4 text-xs text-muted-foreground/60">
+              <p className="mt-4 text-xs text-faint">
                 {t(IS_MAC ? 'welcome.supportedKeysMac' : 'welcome.supportedKeys')}
               </p>
+            )}
+            {keyConfirmed && !captureError && isCtrlWinShortcut(hfKey) && (
+              <div className="mt-4"><CtrlWinNote /></div>
             )}
             {keyConfirmed && !captureError && (
               <p className="mt-4 text-xs text-muted-foreground">
@@ -442,6 +465,10 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
             )}
           </div>
         )
+
+      // 配置 AI 整理（可选）
+      case 'ai':
+        return <WelcomeAiStep ai={ai} />
 
       // Step 3: 试一试
       case 'try':
@@ -464,6 +491,7 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
                   label={t('welcome.handsFreeShortcut')}
                   description={t('welcome.clickToChange')}
                   allowClear={false}
+                  allowCtrlWin="recommend"
                   validate={validateHandsFreeAgainstPTT}
                 />
               </CardContent>
@@ -480,7 +508,7 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
                     {serverOk === null ? (
                       <span className="text-xs text-muted-foreground">{t('common.checking')}</span>
                     ) : serverOk ? (
-                      <><CheckCircle2 className="h-4 w-4 text-emerald-500" /><span className="text-xs text-emerald-600">{t('welcome.connected')}</span></>
+                      <><CheckCircle2 className="h-4 w-4 text-success-strong" /><span className="text-xs text-success-strong">{t('welcome.connected')}</span></>
                     ) : (
                       <><AlertCircle className="h-4 w-4 text-destructive" /><span className="text-xs text-destructive">{t('welcome.notConnected')}</span></>
                     )}
@@ -504,7 +532,7 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
                   placeholder={canTest
                     ? t('welcome.testPlaceholder', { key: hfLabel })
                     : t('welcome.testUnavailable')}
-                  className="w-full resize-none rounded-lg border border-input-border bg-input-bg p-3 text-sm leading-relaxed placeholder:text-muted-foreground/40 focus:border-input-focus-border focus:outline-none"
+                  className="w-full resize-none rounded-lg border border-input-border bg-input-bg p-3 text-sm leading-relaxed placeholder:text-faint focus:border-input-focus-border focus:outline-none"
                   rows={4}
                   readOnly={!canTest}
                 />
@@ -522,14 +550,14 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
       case 'done':
         return (
           <div className="flex flex-col items-center text-center">
-            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/10">
-              <CheckCircle2 className="h-8 w-8 text-emerald-500" />
+            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-success/10">
+              <CheckCircle2 className="h-8 w-8 text-success-strong" />
             </div>
             <h2 className="text-xl font-bold">{t('welcome.readyTitle')}</h2>
             <p className="mt-3 text-sm text-muted-foreground">
               <ReadyHint template={t('welcome.readyHint')} keyLabel={hfLabel} />
             </p>
-            <p className="mt-1.5 text-xs text-muted-foreground/70">{t('welcome.readySubHint')}</p>
+            <p className="mt-1.5 text-xs text-muted-foreground">{t('welcome.readySubHint')}</p>
           </div>
         )
 
@@ -539,7 +567,8 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background/95 backdrop-blur-sm">
+    // 从标题栏下面开始盖，引导开着时也能移动、最小化、关闭窗口
+    <div className="fixed inset-x-0 bottom-0 top-10 z-[100] flex items-center justify-center bg-background/95 backdrop-blur-sm">
       <div className="custom-scrollbar w-full max-w-lg max-h-[90vh] overflow-y-auto px-6 py-8">
         {renderStep()}
 
@@ -573,10 +602,11 @@ export default function WelcomeGuide({ onComplete }: WelcomeGuideProps) {
               </button>
             )}
             <button
-              onClick={() => isLast ? onComplete() : setStep(step + 1)}
-              className="flex items-center gap-1.5 rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              onClick={() => { if (isLast) onComplete(); else void handleNext() }}
+              disabled={leavingAi || (stepId === 'ai' && ai.status.state === 'testing')}
+              className="disabled:opacity-50 flex items-center gap-1.5 rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
             >
-              {isLast ? t('welcome.start') : t('common.next')}
+              {isLast ? t('welcome.start') : stepId === 'ai' && ai.empty ? t('common.skip') : t('common.next')}
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>

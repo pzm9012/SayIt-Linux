@@ -237,6 +237,16 @@ export function copyText(text: string) {
   return invoke('copy_text', { text })
 }
 
+/** 复制卡片上的「以后直接写入」：把这个程序加进名单，返回保存后的完整名单。 */
+export function addDirectInsertApp(process: string) {
+  return invoke<string[]>('add_direct_insert_app', { process })
+}
+
+/** 设置页整体覆盖「直接写入」名单（移除某一项时用）。 */
+export function setDirectInsertApps(apps: string[]) {
+  return invoke<string[]>('set_direct_insert_apps', { apps })
+}
+
 // ─── 系统输出静音（录音期间防回采）───
 
 /** 记录当前默认输出设备静音状态并将其静音。返回是否已处理。 */
@@ -329,6 +339,10 @@ export function saveTextExport(payload: {
   filters?: Array<{ name: string; extensions: string[] }>
 }) {
   return invoke<string | null>('save_text_export', { payload })
+}
+
+export function saveImageExport(path: string, imageBase64: string) {
+  return invoke<void>('save_image_export', { path, imageBase64 })
 }
 
 export function saveExportBundle(payload: {
@@ -523,6 +537,21 @@ export function deleteAudioFile(filePath: string) {
   return invoke('delete_audio_file', { filePath })
 }
 
+export interface RecordingUsage {
+  files: number
+  bytes: number
+}
+
+/** 录音文件一共多少个、占多大 */
+export function recordingUsage() {
+  return invoke<RecordingUsage>('recording_usage')
+}
+
+/** 删掉录音文件；includeText 时历史记录也一起删。收藏的都保留。返回删掉的录音数和大小。 */
+export function clearRecordings(includeText: boolean) {
+  return invoke<RecordingUsage>('clear_recordings', { includeText })
+}
+
 // ─── Diagnostics ───
 
 export function collectSettings() {
@@ -605,6 +634,18 @@ export function onPTTTimeoutWarning(cb: (data?: unknown) => void) {
   return () => { unlisten.then((fn) => fn()) }
 }
 
+/** 免提键松开（只有单键 / 鼠标键绑定会发，组合键没有）。heldMs = 这次按了多久。 */
+export function onHandsFreeUp(cb: (data: { heldMs?: number; vk?: number; source?: string }) => void) {
+  const unlisten = listen<{ heldMs?: number; vk?: number; source?: string }>('hands-free-up', (event) => cb(event.payload ?? {}))
+  return () => { unlisten.then((fn) => fn()) }
+}
+
+/** 语音输入键是 Ctrl + Win 时，按着的过程中又按了别的键（多半是 Ctrl+Win+方向键 切桌面这类系统快捷键）。 */
+export function onHandsFreeInterrupted(cb: (data: { heldMs?: number }) => void) {
+  const unlisten = listen<{ heldMs?: number }>('hands-free-interrupted', (event) => cb(event.payload ?? {}))
+  return () => { unlisten.then((fn) => fn()) }
+}
+
 export function onToggleHandsFree(cb: (data?: unknown) => void) {
   const unlisten = listen<unknown>('toggle-hands-free', (event) => cb(event.payload))
   return () => { unlisten.then((fn) => fn()) }
@@ -618,6 +659,12 @@ export function onToggleTranslate(cb: (data?: unknown) => void) {
 
 export function onToggleAsk(cb: (data?: unknown) => void) {
   const unlisten = listen<unknown>('toggle-ask', (event) => cb(event.payload))
+  return () => { unlisten.then((fn) => fn()) }
+}
+
+/** 语音翻译 / 随便问的单键松开，载荷同 hands-free-up（组合键没有这个事件）。event = toggle-translate / toggle-ask */
+export function onVoiceActionUp(cb: (data: { heldMs?: number; vk?: number; source?: string; event?: string }) => void) {
+  const unlisten = listen<{ heldMs?: number; vk?: number; source?: string; event?: string }>('voice-action-up', (event) => cb(event.payload ?? {}))
   return () => { unlisten.then((fn) => fn()) }
 }
 
