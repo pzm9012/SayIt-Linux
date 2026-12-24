@@ -896,7 +896,9 @@ fn mask_start_menu() {}
 
 #[cfg(test)]
 mod ctrl_win_tests {
-    use super::{chord_owner, ChordEvent, CtrlWinChord, HeldModifiers, CTRL_WIN_SETTING, HANDS_FREE_EVENT};
+    use super::{ChordEvent, CtrlWinChord, HeldModifiers};
+    #[cfg(windows)]
+    use super::{chord_owner, CTRL_WIN_SETTING, HANDS_FREE_EVENT};
 
     const CTRL: u32 = 0xA2;
     const WIN: u32 = 0x5B;
@@ -1027,14 +1029,14 @@ struct VoiceKey {
 }
 
 /// 这个 vk 是哪个语音动作的单键。PTT / 免提 / AI 开关撞键时它们优先，调用方先排除。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn voice_key_for(state: &HookSharedState, vk: u32) -> Option<&VoiceKey> {
     state.voice_keys.iter().find(|key| key.vk_codes.contains(&vk))
 }
 
-/// 语音动作单键按下。`checked` 时带「漏 up 自愈」（只有 Windows 键盘钩子用，见 begin_hf_press_checked）。
+/// 语音动作单键按下。`checked` 时带「漏 up 自愈」（Windows 与 Linux 的键盘钩子用，见 begin_hf_press_checked）。
 /// 返回要发给 dispatcher 的事件；repeat 返回 None。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn voice_key_press(key: &VoiceKey, vk: u32, checked: bool) -> Option<HookAction> {
     let now = now_ms();
     let fresh = if checked {
@@ -1050,7 +1052,7 @@ fn voice_key_press(key: &VoiceKey, vk: u32, checked: bool) -> Option<HookAction>
 }
 
 /// 语音动作单键松开。没有配对的按下（被修饰键放行的那次、捕获模式清掉的）返回 None。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn voice_key_release(key: &VoiceKey, vk: u32) -> Option<HookAction> {
     if !end_hf_press(&key.key_down) {
         return None;
@@ -1059,7 +1061,7 @@ fn voice_key_release(key: &VoiceKey, vk: u32) -> Option<HookAction> {
     Some(HookAction::VoiceRelease { event: key.event, vk, held_ms: hf_held_ms(started, now_ms()) })
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod voice_key_tests {
     use super::*;
 
@@ -1247,7 +1249,7 @@ fn hf_held_ms(started_ms: i64, now: i64) -> i64 {
 }
 
 /// 免提键松开：取走这次按下的开始时间，生成要发给 dispatcher 的事件。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn hf_release_action(state: &HookSharedState, vk: u32) -> HookAction {
     let started = state.hf_press_started_ms.swap(0, Ordering::SeqCst);
     HookAction::HfRelease { vk, held_ms: hf_held_ms(started, now_ms()) }

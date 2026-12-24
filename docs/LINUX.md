@@ -30,7 +30,9 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 | `addons/fcitx5-sayit/` | 独立 C++ Fcitx5 插件 |
 
 所有平台键码先翻译成统一 Windows VK，再进入与 Windows / macOS 共用的 PTT 代次、
-组合位图、Esc 闸门与看门狗，因此前端收到的事件名与载荷完全一致。
+组合位图、Esc 闸门与看门狗，因此前端收到的事件名与载荷完全一致。免提键与语音
+翻译 / 随便问的单键（含「按住说话、松开即停」）也走同一条钩子路径，行为与
+Windows / macOS 一致。
 
 ## 二、Fcitx5 D-Bus 契约
 
@@ -83,22 +85,25 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 | 会话 | 事件源 | 能力 |
 |---|---|---|
 | **X11** | XInput2 raw 事件 + passive grab | 完整对等：长按 PTT、单修饰键、鼠标侧键、Esc 吞键 |
-| **Wayland + evdev 可读** | evdev 只读监听（单键/鼠标键）+ Portal（组合键） | 覆盖全部应用；evdev 事件**不可消费** |
-| **Wayland 无 evdev** | XWayland 的 X11 钩子（不设 grab）+ Portal | 单键与组合键都由 Portal 绑定；Wayland 原生应用无长按 PTT |
+| **Wayland + evdev 可读** | evdev 只读监听（免提、翻译、随便问的单键/鼠标键）+ Portal（免提组合键） | 单键及长按松开覆盖全部应用；evdev 事件**不可消费** |
+| **Wayland 无 evdev** | XWayland 的 X11 钩子（不设 grab）+ Portal（免提开关） | Wayland 原生应用仅支持 Portal 免提切换，无长按 PTT |
 
-- **Wayland 下组合键一律走 Portal**：`global_shortcut` 插件在 Linux 用 X11 抓取，
+- **Wayland 下免提组合键走 Portal**：`global_shortcut` 插件在 Linux 用 X11 抓取，
   Wayland 原生窗口聚焦时收不到，还会和 Portal 抢同一组合（XWayland 下按一次触发
-  两次）。单修饰键表达不成加速器，仍由 evdev / X11 钩子处理。
-  Portal 目前只覆盖**免提开关**与 **AI 整理开关**两项；语音翻译 / 随便问 / 预设
-  切换仍走 X11 抓取，在 Wayland 原生窗口上不生效（见「已知限制」）。
-- 单键设置（如默认的右 Alt）表达不成 GTK 加速器：**evdev 在场时归 evdev**（避免
-  与 Portal 双触发），**evdev 不在场时仍会建 Portal session**，由用户在 KDE 对话框里
-  指定一个组合键——否则 Wayland 无 evdev 的用户完全无路可走。
+  两次）。Portal 目前只覆盖**免提开关**一项（AI 整理快捷键已于 0.2.8 去掉，不再注册）。
+- 语音翻译 / 随便问的**单键或鼠标键**在 evdev 可读时覆盖 Wayland 原生窗口，
+  支持短按切换及按住说话、松开即停；内核自动重复事件不会重新触发。无 evdev 时，
+  这些单键仅在 XWayland 窗口下由 X11 钩子处理。语音翻译 / 随便问 / 预设切换的
+  **组合键**仍走 X11 全局快捷键，在 Wayland 原生窗口上不生效。
+- 免提单键设置（如默认的右 Alt、F9）**evdev 在场时归 evdev**（即使该键可表达为
+  GTK 加速器，也不再注册 Portal，避免双触发）；**evdev 不在场时仍会建 Portal session**，
+  能表达的键作为首选触发键，否则由用户在 KDE 对话框里指定一个组合键。
 - 改快捷键会重新绑定 Portal（关旧 session、按新设置重建），不需要重启应用。
 - 设置里有一页 **Linux 专属设置**：①「再次申请快捷键」——重新发起 Portal 绑定申请，
   用于之前拒绝过绑定、或在 KDE 系统设置里清掉了快捷键的情况；②「显示听写状态」——
-  关闭后不再往 fcitx5 候选栏写「录音中 / 转写中」。
-- 免提 / AI 开关存的是 **Tauri accelerator** 格式（`Super+D`、`Control+Up`、
+  关闭后不再往 fcitx5 候选栏写「录音中 / 转写中」；③「句尾不保留句号」——上屏前
+  移除文本末尾的句号（。 / .）。
+- 免提键存的是 **Tauri accelerator** 格式（`Super+D`、`Control+Up`、
   `Alt+Shift+3`），Portal 解析时同时兼容历史的 DOM `event.code` 格式
   （`ControlLeft+KeyD`）。**两种都要认**：只留一种时，Wayland 下 global_shortcut
   被跳过、evdev 只认单键、Portal 解析失败，组合键会三边全丢。
@@ -193,7 +198,7 @@ SayIt 的 Linux 支持：X11 全功能，KDE Wayland + Fcitx5 为主要 Wayland 
 
 ```bash
 makepkg -f
-sudo pacman -U ./sayit-0.2.7-1-x86_64.pkg.tar.zst
+sudo pacman -U ./sayit-0.2.9-1-x86_64.pkg.tar.zst
 ```
 
 - pacman 7.1 的 makepkg **只认 `install=` 指向的脚本文件**（拷为 `.INSTALL`），
@@ -211,7 +216,7 @@ sudo pacman -U ./sayit-0.2.7-1-x86_64.pkg.tar.zst
 
 ```bash
 scripts/linux/package.sh deb
-sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.7_amd64.deb
+sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.9_amd64.deb
 ```
 
 - `deb.files` 的语义容易写反：**key = 包内目标路径，value = 磁盘源路径**，源路径相对
@@ -224,7 +229,7 @@ sudo dpkg -i client/src-tauri/target/release/bundle/deb/SayIt_0.2.7_amd64.deb
 
 ```bash
 scripts/linux/package.sh rpm
-sudo dnf install ./client/src-tauri/target/release/bundle/rpm/SayIt-0.2.7-1.x86_64.rpm
+sudo dnf install ./client/src-tauri/target/release/bundle/rpm/SayIt-0.2.9-1.x86_64.rpm
 ```
 
 - 不需要 `rpmbuild` / `rpm-tools`。
@@ -292,12 +297,13 @@ maintainer script 以 root 运行，会拉起拿不到用户 Wayland 会话的�
 
 ## 六、已知限制
 
-- **Wayland 无 evdev 时没有长按 PTT**：Portal 只注册免提与 AI 开关，且只接受
+- **Wayland 无 evdev 时没有长按 PTT**：Portal 只注册免提开关，且只接受
   组合键（单修饰键表达不成加速器）。这类用户可用免提切换，或加入 `input` 组启用 evdev。
 - **evdev 无法消费事件**：热键会透传给前台应用；XWayland 应用在录音期按 Esc 会同时
   到达 SayIt 与目标应用（Wayland 原生应用由 fcitx5 桥吞掉）。
-- **Portal 只接管免提 / AI 开关**：语音翻译、随便问与各润色模式的切换快捷键仍走
-  X11 抓取，Wayland 原生窗口聚焦时不生效（XWayland 窗口正常）。
+- **Portal 只接管免提开关**：语音翻译、随便问的单键/鼠标键在 evdev 可读时
+  支持 Wayland 原生窗口，无 evdev 时仅支持 XWayland；语音翻译、随便问及润色模式
+  切换的组合键仍走 X11 全局快捷键，Wayland 原生窗口聚焦时不生效。
 - **Wayland 录音期不显示悬浮窗**：任何 toplevel 窗口 show 时都会被合成器激活、抢走
   目标应用焦点，导致 fcitx5 上屏报 `no_focused_ic`。瞬态状态改由候选栏显示，结果卡
   才显示窗口。

@@ -10,7 +10,7 @@
 //! 与 macOS 不同的几处：
 //! - **修饰键永远放行**（与 mac 同理：X11 的修饰状态在内核/服务端维护，吞掉修饰键
 //!   不会让后续按键失去修饰位，只会错乱）。
-//! - 抓取是**静态**的：PTT / 免提 / AI 开关的单键用异步抓取（命中即吞）；
+//! - 抓取是**静态**的：PTT / 免提 / AI 开关 / 语音动作的单键用异步抓取（命中即吞）；
 //!   Esc 与卡片 Ctrl+C 用同步抓取（逐事件决定吞或回放）。设置变更走
 //!   `KeyboardHookManager::reconfigure()`（stop + start），钩子线程重启时重建抓取。
 //! - **录制捕获模式**下松开全部抓取，让按键照常进入 WebView 绑定；鼠标侧键改为
@@ -348,18 +348,17 @@ impl GrabPlan {
             keys.push((vk, combo_mask, false));
         }
 
-        // 免提 / AI 开关：单键（组合由 global_shortcut 处理），鼠标键走按钮抓取。
+        // 免提 / AI 开关 / 语音翻译 / 随便问：单键（组合由 global_shortcut 处理），鼠标键走按钮抓取。
         // 修饰键（默认免提键就是 AltRight）**不能**施加 passive grab：异步抓取在按住的
         // 整个期间独占主键盘，右 Alt/AltGr 组合因此被吞死；而 allow_key_event 的
         // REPLAY 对非冻结的异步抓无效，救不回来。修饰键只走 raw 事件。
-        for &vk in state.hf_vk_codes.iter().chain(state.ai_toggle_vk_codes.iter()) {
-            if x11::button_for_mouse_vk(vk).is_some() {
-                buttons.push((vk, false));
-            } else if ALL_MODIFIER_VKS.contains(&vk) {
-                continue;
-            } else {
-                keys.push((vk, 0, false));
-            }
+        for &vk in state
+            .hf_vk_codes
+            .iter()
+            .chain(state.ai_toggle_vk_codes.iter())
+            .chain(state.voice_keys.iter().flat_map(|key| key.vk_codes.iter()))
+        {
+            push_single_key_grab(vk, &mut keys, &mut buttons);
         }
 
         // Esc / 卡片 Ctrl+C：同步抓取，事件到达后再决定吞或回放。
@@ -374,6 +373,23 @@ impl GrabPlan {
         Self {
             keys: Vec::new(),
             buttons: vec![(0x04, false), (0x05, false), (0x06, false)],
+        }
+    }
+}
+
+/// 向抓取计划追加单键/鼠标键异步抓取，自动跳过修饰键、Esc 及已存在的同键条目。
+fn push_single_key_grab(
+    vk: u32,
+    keys: &mut Vec<(u32, u32, bool)>,
+    buttons: &mut Vec<(u32, bool)>,
+) {
+    if x11::button_for_mouse_vk(vk).is_some() {
+        if !buttons.iter().any(|&(v, _)| v == vk) {
+            buttons.push((vk, false));
+        }
+    } else if !ALL_MODIFIER_VKS.contains(&vk) && vk != 0x1B {
+        if !keys.iter().any(|&(v, m, _)| v == vk && m == 0) {
+            keys.push((vk, 0, false));
         }
     }
 }
@@ -480,6 +496,16 @@ impl ModifierTracker {
 
 // ─── evdev 物理事件源 ───
 
+/// EV_KEY 的 0/1 才是物理松开/按下。2 是内核自动重复，即使重复延迟超过
+/// HF_REPEAT_MAX_GAP_MS 也不能进入「漏 up 自愈」，否则一次长按会触发两次开关。
+fn evdev_key_transition(value: i32) -> Option<bool> {
+    match value {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
 /// 单个 evdev 设备的阻塞读循环（Wayland 会话且设备可读时由 hook_thread 启动）。
 /// 与 X11 路径同构：键码经 keymap 翻译 → 共享状态机（process_key/process_mouse），
 /// 只是 evdev 无法消费事件（can_consume=false），热键透传给前台应用。
@@ -552,10 +578,13 @@ fn evdev_device_loop(
             if event.event_type() != ::evdev::EventType::KEY {
                 continue;
             }
+            // 自动重复仍算事件源活跃，但不是一次新的物理按下。
+            LAST_CALLBACK_MS.store(now_ms(), Ordering::Relaxed);
+            let Some(is_kdown) = evdev_key_transition(event.value()) else {
+                continue;
+            };
             let code = event.code();
-            let value = event.value();
-            let is_kdown = value != 0; // 1 = 按下，2 = 自动重复（状态机按 repeat 语义处理）
-            let is_kup = value == 0;
+            let is_kup = !is_kdown;
             if is_kdown {
                 down_here.insert(code);
             } else {
@@ -563,8 +592,6 @@ fn evdev_device_loop(
             }
             crate::platform::linux::evdev::apply_key_event(code, is_kdown);
 
-            // 回调心跳：健康检查（看门狗/诊断页）读的就是它。
-            LAST_CALLBACK_MS.store(now_ms(), Ordering::Relaxed);
             let Some(vk) = crate::platform::linux::keymap::vk_for_evdev(code) else {
                 continue;
             };
@@ -813,6 +840,9 @@ fn process_key(
                 queue_release(state, ptt_vk, "shortcut_capture");
             }
             state.hf_key_down.store(false, Ordering::SeqCst);
+            for key in &state.voice_keys {
+                key.key_down.store(false, Ordering::SeqCst);
+            }
         }
         return false;
     }
@@ -871,10 +901,16 @@ fn process_key(
         let bare_press_violated_gate =
             single_key_requires_bare_press(vk) && modifiers_block_down(flags);
 
+        let voice_key = if !is_ptt_key && !is_hf_key && !is_ai_toggle_key {
+            voice_key_for(state, vk)
+        } else {
+            None
+        };
         let should_log_hotkey_down = is_kdown
             && ((ptt_member.is_some_and(|index| state.ptt_pressed_mask.load(Ordering::SeqCst) & (1_u64 << index) == 0)
                 && !state.hands_free_active.load(Ordering::SeqCst))
-                || (is_hf_key && !state.hf_key_down.load(Ordering::SeqCst)));
+                || (is_hf_key && !state.hf_key_down.load(Ordering::SeqCst))
+                || voice_key.is_some_and(|key| !key.key_down.load(Ordering::SeqCst)));
         if should_log_hotkey_down {
             send_action(HookAction::Diag {
                 vk,
@@ -924,7 +960,7 @@ fn process_key(
             }
         }
 
-        // 免提：首个按下立即触发，repeat 忽略，抬起重新布防
+        // 免提：首个按下立即触发，repeat 忽略，抬起重新布防并上报按了多久
         if is_hf_key {
             if is_kdown && !bare_press_violated_gate {
                 consumed = true;
@@ -942,11 +978,14 @@ fn process_key(
                             scan_code: 0,
                         });
                     }
+                    state.hf_press_started_ms.store(now_ms(), Ordering::SeqCst);
                     send_action(HookAction::HfToggle { vk });
                 }
             }
             if is_kup && end_hf_press(&state.hf_key_down) {
                 consumed = true;
+                // 松开时报按了多久，前端据此判断是不是「按住说话」（issue #110）
+                send_action(hf_release_action(state, vk));
             }
         }
 
@@ -972,6 +1011,25 @@ fn process_key(
             }
             if is_kup && end_hf_press(&state.ai_toggle_key_down) {
                 consumed = true;
+            }
+        }
+
+        // 语音翻译 / 随便问的单键：规则照抄免提键（裸按才算、松开报按了多久、漏 up 自愈），
+        // 事件换成 toggle-translate / toggle-ask 与 voice-action-up。
+        if let Some(key) = voice_key {
+            let mut action = None;
+            if is_kdown && !bare_press_violated_gate {
+                consumed = true;
+                action = voice_key_press(key, vk, true);
+            }
+            if is_kup {
+                action = voice_key_release(key, vk);
+                if action.is_some() {
+                    consumed = true;
+                }
+            }
+            if let Some(action) = action {
+                send_action(action);
             }
         }
     }
@@ -1029,11 +1087,13 @@ fn process_mouse(state: &Arc<HookSharedState>, vk: u32, is_down: bool) -> bool {
                     now_ms(),
                 );
                 if press != HfPress::Repeat {
+                    state.hf_press_started_ms.store(now_ms(), Ordering::SeqCst);
                     send_action(HookAction::HfToggle { vk });
                 }
             }
             if !is_down && end_hf_press(&state.hf_key_down) {
                 consumed = true;
+                send_action(hf_release_action(state, vk));
             }
         }
         if is_ai_toggle_key {
@@ -1052,6 +1112,22 @@ fn process_mouse(state: &Arc<HookSharedState>, vk: u32, is_down: bool) -> bool {
                 consumed = true;
             }
         }
+        if !is_ptt_key && !is_hf_key && !is_ai_toggle_key {
+            if let Some(key) = voice_key_for(state, vk) {
+                if is_down {
+                    consumed = true;
+                    if let Some(action) = voice_key_press(key, vk, true) {
+                        send_action(action);
+                    }
+                }
+                if !is_down {
+                    if let Some(action) = voice_key_release(key, vk) {
+                        consumed = true;
+                        send_action(action);
+                    }
+                }
+            }
+        }
     }
     consumed
 }
@@ -1060,6 +1136,24 @@ fn process_mouse(state: &Arc<HookSharedState>, vk: u32, is_down: bool) -> bool {
 mod tests {
     use super::*;
     use x11::{MOD_ALT, MOD_CONTROL, MOD_META, MOD_SHIFT};
+
+    #[test]
+    fn evdev_repeat_never_reaches_hotkey_state_machine() {
+        // 不论两次事件之间隔了多久，自动重复都不会重置长按计时或再次触发。
+        let down = AtomicBool::new(false);
+        let last_down = AtomicI64::new(0);
+        let mut presses = Vec::new();
+        for (value, at_ms) in [(1, 1000), (2, 3000), (2, 3100), (0, 3200), (1, 3300), (0, 3400)] {
+            match evdev_key_transition(value) {
+                Some(true) => presses.push(begin_hf_press_checked(&down, &last_down, at_ms)),
+                Some(false) => assert!(end_hf_press(&down)),
+                None => {}
+            }
+        }
+        assert_eq!(presses, vec![HfPress::Fresh, HfPress::Fresh]);
+        assert!(!down.load(Ordering::SeqCst));
+        assert_eq!(evdev_key_transition(2), None);
+    }
 
     #[test]
     fn x_button_mapping_matches_windows_vk_semantics() {
@@ -1104,5 +1198,26 @@ mod tests {
         // 非修饰键不影响状态
         tracker.update(0x43, true);
         assert_eq!(tracker.flags(), 0);
+    }
+
+    #[test]
+    fn single_key_grab_deduplicates_and_skips_modifiers_and_esc() {
+        let mut keys = vec![(0x77, 0, false)]; // F8 已被前面的热键占用
+        let mut buttons = vec![(0x05, false)]; // 侧键后退已被占用
+
+        // 重复的普通键、重复的鼠标键、修饰键（右 Alt）、Esc 都应跳过
+        for vk in [0x77, 0x05, 0xA5, 0x1B] {
+            push_single_key_grab(vk, &mut keys, &mut buttons);
+        }
+        assert_eq!(keys, vec![(0x77, 0, false)]);
+        assert_eq!(buttons, vec![(0x05, false)]);
+
+        // 新的语音动作单键（F9）与新鼠标键（侧键前进）正常加入且不重复
+        push_single_key_grab(0x78, &mut keys, &mut buttons);
+        push_single_key_grab(0x78, &mut keys, &mut buttons);
+        push_single_key_grab(0x06, &mut keys, &mut buttons);
+        push_single_key_grab(0x06, &mut keys, &mut buttons);
+        assert_eq!(keys, vec![(0x77, 0, false), (0x78, 0, false)]);
+        assert_eq!(buttons, vec![(0x05, false), (0x06, false)]);
     }
 }

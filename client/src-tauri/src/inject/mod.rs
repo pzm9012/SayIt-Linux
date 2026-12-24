@@ -390,6 +390,7 @@ pub fn editability_gate_with(ctx: &context::AppContext, user_apps: &[String]) ->
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = user_apps;
         linux::editability_gate(ctx)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -1792,7 +1793,9 @@ mod tests {
         describe_editability, is_likely_editable_pub, normalize_for_edit, selection_len_matches,
         windows_editability_gate as editability_gate, EditableGate,
     };
-    #[cfg(not(target_os = "macos"))]
+    // 用户名单只影响 Windows 的 NoSignal → UserAllowlist 翻转；macOS / Linux 的
+    // editability_gate_with 直接走各自平台判据，这两个用例只对 Windows 有意义。
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     use super::{editability_gate_with, normalize_direct_insert_apps};
     use crate::context::AppContext;
 
@@ -1947,7 +1950,7 @@ mod tests {
     }
 
     /// 「以后直接写入」名单翻不回按钮类拒绝：焦点在按钮上时插了也没用。
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     #[test]
     fn user_allowlist_does_not_flip_non_text_control() {
         let apps = normalize_direct_insert_apps(["mobaxterm.exe"]);
@@ -1956,7 +1959,7 @@ mod tests {
     }
 
     /// 用户在复制卡片上点过「以后直接写入」：只把 NoSignal 翻成 UserAllowlist。
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     #[test]
     fn user_allowlist_only_flips_no_signal() {
         let apps = normalize_direct_insert_apps(["  QBittorrent.EXE ", "qbittorrent.exe", ""]);

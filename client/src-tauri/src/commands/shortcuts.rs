@@ -47,7 +47,7 @@ pub fn shortcuts_changed(
     // Linux Wayland：Portal 绑定同样要跟着设置走。以前只在启动时绑一次，
     // 改完快捷键必须重启应用才生效。
     #[cfg(target_os = "linux")]
-    crate::platform::linux::wayland::update_global_shortcuts(hf_key, ai_toggle_key);
+    crate::platform::linux::wayland::update_global_shortcuts(hf_key);
 
     // 重新注册所有 global_shortcut（免提组合键 + 各润色模式切换快捷键）
     register_all_global_shortcuts(&app, storage.inner());
@@ -88,7 +88,7 @@ fn read_kde_shortcut_bindings(app_id: &str) -> Vec<PortalShortcutBinding> {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if !matches!(key, "toggle-hands-free" | "toggle-ai-cleanup") {
+        if !matches!(key, "toggle-hands-free") {
             continue;
         }
         // KConfig 的值形如 `当前键,默认键,描述`；描述里可能有逗号，只取第一段。
@@ -161,7 +161,7 @@ pub(crate) const VOICE_ACTION_SHORTCUTS: [(&str, &str); 2] = [
 ///
 /// `global_shortcut` 插件在 Linux 走 X11 抓取：Wayland 原生窗口聚焦时完全收不到，
 /// 同时又和 Portal 抢同一个组合（XWayland 窗口下按一次触发两次，等于开了又关）。
-/// 因此 Wayland 下免提 / AI 开关的组合键只注册到 Portal。
+/// 因此 Wayland 下免提组合键只注册到 Portal。
 #[cfg(target_os = "linux")]
 fn portal_owns_combo_shortcuts() -> bool {
     crate::platform::linux::SessionKind::detect() == crate::platform::linux::SessionKind::Wayland

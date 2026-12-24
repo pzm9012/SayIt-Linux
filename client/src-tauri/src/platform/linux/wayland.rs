@@ -6,7 +6,8 @@
 //! kglobalaccel），按下时 portal 广播 `Activated`——与 X11 钩子发同一组事件，
 //! 前端无感知差别。
 //!
-//! v1 注册免提开关与 AI 整理开关（与 `KeyboardHookManager::start` 收到的设置一致）；
+//! 注册免提开关（与 `KeyboardHookManager::start` 收到的设置一致）；AI 整理快捷键 0.2.8
+//! 已去掉，不再登记。
 //! 首选触发键要把设置值转成 GTK 加速器（"Control+D" → "<Ctrl>d"）。设置值有两种
 //! 历史格式：前端 `eventToAccelerator` 产出的 **Tauri accelerator**（`Super+D`），
 //! 以及早期向导/导入配置里的 DOM `event.code`（`ControlLeft+KeyD`）——解析器两种
@@ -21,7 +22,6 @@ use tauri::Emitter;
 use super::SessionKind;
 
 const SHORTCUT_HANDS_FREE: &str = "toggle-hands-free";
-const SHORTCUT_AI_CLEANUP: &str = "toggle-ai-cleanup";
 
 /// 快捷键设置 → GTK 加速器字符串（Portal 的 `preferred_trigger` 用 GTK 表示法）。
 ///
@@ -159,7 +159,7 @@ fn is_function_key(name: &str) -> bool {
 }
 
 /// 当前 Portal 想要的快捷键设置。后台循环监听它，变化即重建 session。
-static PORTAL_SETTINGS: once_cell::sync::OnceCell<tokio::sync::watch::Sender<(String, String)>> =
+static PORTAL_SETTINGS: once_cell::sync::OnceCell<tokio::sync::watch::Sender<String>> =
     once_cell::sync::OnceCell::new();
 
 /// 注册 Portal 全局快捷键并监听（main.rs setup 的 Wayland 分支调用）。
@@ -168,7 +168,7 @@ static PORTAL_SETTINGS: once_cell::sync::OnceCell<tokio::sync::watch::Sender<(St
 /// 对 Wayland 原生窗口不可达，两条链路同时注册还会让 XWayland 窗口下按一次触发两次。
 /// 单键（PTT/免提单修饰键）不属于 Portal：GTK 加速器表达不了单个修饰键，由 evdev
 /// 或 X11 钩子处理——所以这里只登记能转成加速器的组合。
-pub fn start_global_shortcuts(app: tauri::AppHandle, hf_setting: &str, ai_setting: &str) {
+pub fn start_global_shortcuts(app: tauri::AppHandle, hf_setting: &str) {
     if SessionKind::detect() != SessionKind::Wayland {
         crate::commands::system::write_log_line(
             "[portal] not a wayland session; shortcuts via X11 hook / global-shortcut plugin",
@@ -176,12 +176,12 @@ pub fn start_global_shortcuts(app: tauri::AppHandle, hf_setting: &str, ai_settin
         return;
     }
     if PORTAL_SETTINGS.get().is_some() {
-        update_global_shortcuts(hf_setting, ai_setting);
+        update_global_shortcuts(hf_setting);
         return;
     }
     // 初值直接进 channel：以前建完 channel 又 send 一次同样的值，watch 的 dirty
     // 位让循环首轮立刻多绑一次（每次启动都白弹一次确认/重建 session）。
-    let (tx, rx) = tokio::sync::watch::channel((hf_setting.to_string(), ai_setting.to_string()));
+    let (tx, rx) = tokio::sync::watch::channel(hf_setting.to_string());
     if PORTAL_SETTINGS.set(tx).is_err() {
         return;
     }
@@ -192,24 +192,24 @@ pub fn start_global_shortcuts(app: tauri::AppHandle, hf_setting: &str, ai_settin
 ///
 /// 以前 Portal 只在启动时绑定一次，改完快捷键必须重启应用才生效；现在把新设置推给
 /// 后台循环，旧 session 会被关掉、按新设置重建。
-pub fn update_global_shortcuts(hf_setting: &str, ai_setting: &str) {
+pub fn update_global_shortcuts(hf_setting: &str) {
     if let Some(tx) = PORTAL_SETTINGS.get() {
-        let _ = tx.send((hf_setting.to_string(), ai_setting.to_string()));
+        let _ = tx.send(hf_setting.to_string());
     }
 }
 
 /// 这个设置要不要交给 Portal。
 ///
-/// - 组合键：**总是**交给 Portal。evdev 只处理单键，组合键只有 Portal 这一条路。
-/// - 单修饰键 / 鼠标键 / 无法识别的键：表达不成 GTK 加速器。
+/// - 可表达的组合键：**总是**交给 Portal。evdev 只处理单键。
+/// - 钩子支持的单键（包括 F9 等可表达为 GTK 加速器的普通键）/ 鼠标键：
 ///   - evdev 在场时由它独占，不能再让 Portal 抢同一按键（一次按下触发两次开关）；
-///   - evdev 不在场时仍然建 session：Portal 会请用户在 KDE 对话框里指定一个组合键，
-///     这是 Wayland 无 evdev、又用单键设置时唯一的可用路径。
+///   - evdev 不在场时仍然建 session，Portal 兜底；无法表达的键由用户在 KDE 对话框里绑定。
 fn portal_takes_setting(setting: &str, evdev_active: bool) -> bool {
     if setting.trim().is_empty() {
         return false;
     }
-    setting_to_gtk_accel(setting).is_some() || !evdev_active
+    !evdev_active
+        || (!crate::keyboard::is_single_key_setting(setting) && setting_to_gtk_accel(setting).is_some())
 }
 
 /// 计划中的一条 Portal 快捷方式。
@@ -220,7 +220,7 @@ fn portal_takes_setting(setting: &str, evdev_active: bool) -> bool {
 struct PortalShortcut {
     id: &'static str,
     description: &'static str,
-    /// `Some` = 组合键的首选触发键；`None` = 单键设置，留给用户在 KDE 对话框里绑定。
+    /// `Some` = GTK 可表达的首选触发键；`None` = 留给用户在 KDE 对话框里绑定。
     preferred_trigger: Option<String>,
 }
 
@@ -235,26 +235,15 @@ impl PortalShortcut {
 }
 
 /// 按当前设置与 evdev 状态生成要注册的快捷方式计划。
-fn portal_shortcut_plan(
-    hf_setting: &str,
-    ai_setting: &str,
-    evdev_active: bool,
-) -> Vec<PortalShortcut> {
-    let mut plan = Vec::new();
-    for (setting, id, description) in [
-        (hf_setting, SHORTCUT_HANDS_FREE, "切换 SayIt 语音免提（开始/停止录音）"),
-        (ai_setting, SHORTCUT_AI_CLEANUP, "切换 SayIt AI 整理"),
-    ] {
-        if !portal_takes_setting(setting, evdev_active) {
-            continue;
-        }
-        plan.push(PortalShortcut {
-            id,
-            description,
-            preferred_trigger: setting_to_gtk_accel(setting),
-        });
+fn portal_shortcut_plan(hf_setting: &str, evdev_active: bool) -> Vec<PortalShortcut> {
+    if !portal_takes_setting(hf_setting, evdev_active) {
+        return Vec::new();
     }
-    plan
+    vec![PortalShortcut {
+        id: SHORTCUT_HANDS_FREE,
+        description: "切换 SayIt 语音免提（开始/停止录音）",
+        preferred_trigger: setting_to_gtk_accel(hf_setting),
+    }]
 }
 
 /// 一次 Portal session 的结束原因。
@@ -267,20 +256,20 @@ enum PortalExit {
 
 fn spawn_portal_loop(
     app: tauri::AppHandle,
-    mut rx: tokio::sync::watch::Receiver<(String, String)>,
+    mut rx: tokio::sync::watch::Receiver<String>,
 ) {
     tauri::async_runtime::spawn(async move {
         let mut failures: u64 = 0;
         loop {
             // borrow_and_update 清掉 dirty 位：否则下面的 rx.changed() 立刻返回，
             // 首轮就会多一次「设置变了」的重绑。
-            let (hf, ai) = rx.borrow_and_update().clone();
+            let hf = rx.borrow_and_update().clone();
             // evdev 在场时单键归它，组合键仍归 Portal；两者都没有就什么都不做。
             let evdev_active = crate::platform::linux::evdev::has_readable_keyboards();
-            let plan = portal_shortcut_plan(&hf, &ai, evdev_active);
+            let plan = portal_shortcut_plan(&hf, evdev_active);
             if plan.is_empty() {
                 crate::commands::system::write_log_line(&format!(
-                    "[portal] nothing to bind (hf={hf:?} ai={ai:?} evdev={evdev_active}); waiting for settings change"
+                    "[portal] nothing to bind (hf={hf:?} evdev={evdev_active}); waiting for settings change"
                 ));
                 if rx.changed().await.is_err() {
                     return;
@@ -296,7 +285,7 @@ fn spawn_portal_loop(
                 .map(PortalShortcut::into_new_shortcut)
                 .collect();
             crate::commands::system::write_log_line(&format!(
-                "[portal] binding hf={hf:?} ai={ai:?} evdev={evdev_active}"
+                "[portal] binding hf={hf:?} evdev={evdev_active}"
             ));
             let exit = match run_portal_session(&app, shortcuts, &mut rx).await {
                 Ok(exit) => {
@@ -348,39 +337,43 @@ fn spawn_portal_loop(
 ///
 /// Portal 的 `BindShortcuts` 对「已经绑过」的 shortcut id 不会再弹窗（KDE 把绑定
 /// 持久化在 `kglobalshortcutsrc` 里），所以「再次申请快捷键」必须先通过 KGlobalAccel
-/// 删掉旧条目，否则用户点完什么都看不到。只影响本应用自己的两个 id。
+/// 删掉旧条目，否则用户点完什么都看不到。只影响本应用自己的快捷键 id。
+async fn unregister_kde_binding(
+    conn: &zbus::Connection,
+    app_id: &str,
+    id: &str,
+) -> Result<bool, String> {
+    // KGlobalAccel 卡住时不能让「重新申请」的 invoke 一直挂着（按钮会一直转）。
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_millis(1500),
+        conn.call_method(
+            Some("org.kde.kglobalaccel"),
+            "/kglobalaccel",
+            Some("org.kde.KGlobalAccel"),
+            "unregister",
+            &(app_id, id),
+        ),
+    )
+    .await
+    .map_err(|_| format!("unregister {id}: timeout"))?
+    .map_err(|e| format!("unregister {id}: {e}"))?;
+    Ok(reply.body().deserialize().unwrap_or(false))
+}
+
 pub async fn forget_kde_bindings(app_id: &str) -> Result<usize, String> {
     let conn = zbus::Connection::session()
         .await
         .map_err(|e| format!("session bus connect: {e}"))?;
-    let mut cleared = 0;
-    for id in [SHORTCUT_HANDS_FREE, SHORTCUT_AI_CLEANUP] {
-        // KGlobalAccel 卡住时不能让「重新申请」的 invoke 一直挂着（按钮会一直转）。
-        let reply = tokio::time::timeout(
-            std::time::Duration::from_millis(1500),
-            conn.call_method(
-                Some("org.kde.kglobalaccel"),
-                "/kglobalaccel",
-                Some("org.kde.KGlobalAccel"),
-                "unregister",
-                &(app_id, id),
-            ),
-        )
-        .await
-        .map_err(|_| format!("unregister {id}: timeout"))?
-        .map_err(|e| format!("unregister {id}: {e}"))?;
-        let removed: bool = reply.body().deserialize().unwrap_or(false);
-        if removed {
-            cleared += 1;
-        }
-    }
-    Ok(cleared)
+    let removed = unregister_kde_binding(&conn, app_id, SHORTCUT_HANDS_FREE).await?;
+    // 0.2.8 去掉了 AI 整理快捷键，顺带尽力清理升级前残留在 kglobalshortcutsrc 里的旧项。
+    let _ = unregister_kde_binding(&conn, app_id, "toggle-ai-cleanup").await;
+    Ok(usize::from(removed))
 }
 
 async fn run_portal_session(
     app: &tauri::AppHandle,
     shortcuts: Vec<NewShortcut>,
-    rx: &mut tokio::sync::watch::Receiver<(String, String)>,
+    rx: &mut tokio::sync::watch::Receiver<String>,
 ) -> Result<PortalExit, String> {
     use futures_util::StreamExt;
 
@@ -427,12 +420,6 @@ async fn run_portal_session(
                         SHORTCUT_HANDS_FREE => {
                             let _ = app.emit(
                                 "toggle-hands-free",
-                                serde_json::json!({ "source": "portal", "vk": 0 }),
-                            );
-                        }
-                        SHORTCUT_AI_CLEANUP => {
-                            let _ = app.emit(
-                                "toggle-ai-cleanup",
                                 serde_json::json!({ "source": "portal", "vk": 0 }),
                             );
                         }
@@ -505,6 +492,11 @@ mod tests {
         assert!(!portal_takes_setting("AltRight", true));
         assert!(portal_takes_setting("AltRight", false));
         assert!(portal_takes_setting("XButton1", false));
+        assert!(!portal_takes_setting("XButton1", true));
+
+        // F9 虽然能转换成 GTK 加速器，也是钩子支持的单键，不能同时交给 Portal。
+        assert!(!portal_takes_setting("F9", true));
+        assert!(portal_takes_setting("F9", false));
 
         // 空设置永远不进 Portal
         assert!(!portal_takes_setting("", true));
@@ -512,26 +504,26 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_plan_covers_mixed_settings() {
-        // evdev 在场：只把 AI 组合键交给 Portal
-        let plan = portal_shortcut_plan("AltRight", "Super+J", true);
-        assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].id, SHORTCUT_AI_CLEANUP);
-        assert_eq!(plan[0].preferred_trigger.as_deref(), Some("<Super>j"));
+    fn shortcut_plan_covers_setting_shapes() {
+        // evdev 在场：单键归 evdev，不进 Portal
+        assert!(portal_shortcut_plan("AltRight", true).is_empty());
+        assert!(portal_shortcut_plan("F9", true).is_empty());
+        let plan = portal_shortcut_plan("F9", false);
+        assert_eq!(plan[0].preferred_trigger.as_deref(), Some("F9"));
 
         // evdev 不在场：单键也进，但没有首选触发键（靠 KDE 对话框绑定）
-        let plan = portal_shortcut_plan("AltRight", "", false);
+        let plan = portal_shortcut_plan("AltRight", false);
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].id, SHORTCUT_HANDS_FREE);
         assert_eq!(plan[0].preferred_trigger, None);
 
         // 组合键进 Portal 时带上首选触发键
-        let plan = portal_shortcut_plan("Super+D", "", false);
+        let plan = portal_shortcut_plan("Super+D", false);
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].preferred_trigger.as_deref(), Some("<Super>d"));
 
-        // 两个都空：什么都不绑
-        assert!(portal_shortcut_plan("", "", false).is_empty());
+        // 空设置：什么都不绑
+        assert!(portal_shortcut_plan("", false).is_empty());
     }
 
     #[test]

@@ -823,7 +823,7 @@ fn main() {
             // Linux Wayland：注册 Portal GlobalShortcuts（X11 钩子在 Wayland 原生应用
             // 上不可达；首次注册时 KDE 弹对话框让用户确认绑定，之后持久化）。
             #[cfg(target_os = "linux")]
-            platform::linux::wayland::start_global_shortcuts(app.handle().clone(), &hf_str, &ai_toggle_str);
+            platform::linux::wayland::start_global_shortcuts(app.handle().clone(), &hf_str);
 
             // 每 60s 记录一次键盘钩子健康快照（[ptt-watchdog] 日志行），
             // 用于排查"过一段时间后 Alt 说话没反应"这类间歇性问题：
