@@ -231,7 +231,9 @@ build_arch_from_bundle() {
     # 受限沙箱（seccomp 拦 chown）下 cp -a 保留所有权会失败；正常桌面环境不需要。
     sed -i 's|cp -a "\$srcdir/data/\." "\$pkgdir/"|cp -a --no-preserve=ownership "$srcdir/data/." "$pkgdir/"|' "$dir/PKGBUILD"
     say "makepkg（$dir）"
-    ( cd "$dir" && makepkg -f )
+    # -C 先清空 $srcdir：makepkg 默认复用上次的 src/data，旧产品名（SayIt）留下的
+    # 文件不会被新归档覆盖删除，会被一起 cp 进包里，造成二进制、桌面入口重复和体积翻倍。
+    ( cd "$dir" && makepkg -C -f )
     say "AUR 材料和 Arch 安装包：$dir/"
 }
 
