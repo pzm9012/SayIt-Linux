@@ -204,7 +204,7 @@ AppImage 文件名也使用 `sayit-dictation`。桌面显示名仍为 SayIt，�
 
 ```bash
 scripts/linux/package.sh arch
-sudo pacman -U ./client/src-tauri/target/release/bundle/pacman/sayit-dictation-bin-0.2.9-1-x86_64.pkg.tar.zst
+sudo pacman -U ./client/src-tauri/target/release/bundle/pacman/sayit-dictation-bin-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
 - Tauri 生成 `tar.gz`、`PKGBUILD`、`.SRCINFO` 和安装钩子，再由脚本运行
@@ -221,7 +221,7 @@ sudo pacman -U ./client/src-tauri/target/release/bundle/pacman/sayit-dictation-b
 
 ```bash
 scripts/linux/package.sh deb
-sudo dpkg -i client/src-tauri/target/release/bundle/deb/sayit-dictation_0.2.9_amd64.deb
+sudo dpkg -i client/src-tauri/target/release/bundle/deb/sayit-dictation_0.3.0_amd64.deb
 ```
 
 - `deb.files` 的语义容易写反：**key = 包内目标路径，value = 磁盘源路径**，源路径相对
@@ -234,7 +234,7 @@ sudo dpkg -i client/src-tauri/target/release/bundle/deb/sayit-dictation_0.2.9_am
 
 ```bash
 scripts/linux/package.sh rpm
-sudo dnf install ./client/src-tauri/target/release/bundle/rpm/sayit-dictation-0.2.9-1.x86_64.rpm
+sudo dnf install ./client/src-tauri/target/release/bundle/rpm/sayit-dictation-0.3.0-1.x86_64.rpm
 ```
 
 - 不需要 `rpmbuild` / `rpm-tools`。
